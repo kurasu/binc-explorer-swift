@@ -1,0 +1,360 @@
+import Binc
+import Foundation
+import Testing
+
+@testable import ExplorerCore
+
+/// The folder with the repositories
+let repositories = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..").standardized
+let examples = repositories.appending(path: "binc-rs/docs/conventions/examples")
+
+func example(_ name: String) throws -> BincDocument {
+    try BincDocument(data: Data(contentsOf: examples.appending(path: "\(name).binc")))
+}
+
+struct Failure: Error {}
+
+struct TimeTests {
+    @Test func texts() throws {
+        for (text, kind, value, shown) in [
+            ("2027-01-11T17:00:00Z", Time.Kind.moment, 1_799_686_800_000, "2027-01-11T17:00:00Z"),
+            ("2027-01-11 18:00+01:00", .moment, 1_799_686_800_000, "2027-01-11T17:00:00Z"),
+            ("1969-12-31T23:59:59.999Z", .moment, -1, "1969-12-31T23:59:59.999Z"),
+            ("1970-01-01T00:00:01.5Z", .moment, 1500, "1970-01-01T00:00:01.5Z"),
+            ("2027-01-11T18:00[Europe/Berlin]", .clock, 1_799_690_400_000, "2027-01-11T18:00:00[Europe/Berlin]"),
+            ("2027-01-11 18:00", .clock, 1_799_690_400_000, "2027-01-11T18:00:00"),
+            ("2027-03-20", .day, 20897, "2027-03-20"), ("0001-01-01", .day, -719_162, "0001-01-01"),
+            ("--05-01", .dayInEveryYear, 11078, "--05-01"), ("--02-29", .dayInEveryYear, 11016, "--02-29"),
+            ("PT1H30M", .length, 5_400_000, "PT1H30M"), ("-PT0.25S", .length, -250, "-PT0.25S"), ("PT90M", .length, 5_400_000, "PT1H30M"),
+            ("P2D", .lengthInDays, 2, "P2D"), ("P2W", .lengthInDays, 14, "P14D"), ("kind 9: 5", Time.Kind(rawValue: 9), 5, "kind 9: 5"),
+        ] {
+            let time = try Time(text: text)
+            #expect(time.kind == kind && time.value == Int64(value) && time.description == shown, "\(text): \(time)")
+            #expect(try Time(text: time.description) == time)
+        }
+        for text in [
+            "", "x", "2027-02-29", "2027-13-01", "2027-1-1", "0000-01-01", "2027-01-11T24:00", "2027-01-11T18", "2027-01-11T18:00.5",
+            "2027-01-11[Europe/Berlin]", "2027-01-11T18:00[]", "2027-01-11T18:00Z[Europe/Berlin]", "--02-30", "P", "PT", "P1DT2H", "PT1X",
+            "P99999999999999999999D", "PT9223372036854775807H", "kind 2: 5", "２027-01-11", "2027-01-11T18:00:00.1234Z",
+        ] { #expect(throws: TypingError.self, "\(text)") { try Time(text: text) } }
+    }
+
+    @Test func forPeople() throws {
+        #expect(try Time(text: "2027-01-11").shown == "Mon 2027-01-11")
+        #expect(try Time(text: "2026-03-28T19:00[Europe/Berlin]").shown == "Sat 2026-03-28 19:00")
+        #expect(try Time(text: "2026-03-29T19:00:05").shown == "Sun 2026-03-29 19:00:05")
+        #expect(throws: TypingError.self) { try TimeUse.duration.read("PT0S") }
+        #expect(throws: TypingError.self) { try TimeUse.planned.read("--05-01") }
+    }
+}
+
+struct EventTests {
+    /// Compare the times of all events with a list in JSON
+    private func compare(_ document: BincDocument, _ expected: [[String: Any]]) throws -> Int {
+        var count = 0
+        for event in expected {
+            let node = try document.node(event["node"] as! Int)
+            let times = event["times"] as? [[String: Any]] ?? []
+            guard let read = Event(node) else {
+                #expect(times.isEmpty, "\(node)")
+                continue
+            }
+            let found = Array(read.times().prefix(max(times.count, 1)))
+            let texts = found.map { [$0.start.description, $0.end?.description, $0.moment?.description] }
+            let wanted = times.map { [$0["start"] as? String, ($0["end"] ?? $0["last"]) as? String, $0["moment"] as? String] }
+            #expect(texts == wanted, "\(node) \(node["repeat", default: ""])")
+            count += 1
+        }
+        return count
+    }
+
+    private func events(_ json: Data) throws -> [[String: Any]] {
+        (try JSONSerialization.jsonObject(with: json) as! [String: Any])["events"] as! [[String: Any]]
+    }
+
+    @Test(arguments: ["events", "repeating"]) func examples(name: String) throws {
+        let json = try Data(contentsOf: ExplorerTests.examples.appending(path: "\(name).json"))
+        #expect(try compare(example(name), events(json)) > 10)
+    }
+
+    /// Random events, which the test `python_finds_the_same` in binc-rs has left in a folder: `BINC_EVENTS=../binc-rs/target/tmp`
+    nonisolated static let random: [URL] = {
+        guard let folder = ProcessInfo.processInfo.environment["BINC_EVENTS"] else { return [] }
+        let files = try? FileManager.default.contentsOfDirectory(at: URL(filePath: folder), includingPropertiesForKeys: nil)
+        return files!.filter { $0.lastPathComponent.hasPrefix("random-") && $0.pathExtension == "binc" }
+    }()
+
+    @Test(arguments: random) func sameAsPython(file: URL) throws {
+        let python = Process()
+        python.executableURL = URL(filePath: "/usr/bin/env")
+        python.arguments = ["python3", repositories.appending(path: "binc-rs/conformance/reference/conventions.py").path, "show", file.path]
+        let output = Pipe()
+        python.standardOutput = output
+        try python.run()
+        let json = output.fileHandleForReading.readDataToEndOfFile()
+        #expect(try compare(BincDocument(data: Data(contentsOf: file)), events(json)) > 100)
+    }
+
+    private func event(_ start: String, _ rule: String) throws -> Node {
+        let node = try BincDocument().root.add(Kind.event, attributes: ["start": Time(text: start)])
+        if !rule.isEmpty { node["repeat"] = rule }
+        return node
+    }
+
+    private func move(_ start: String, _ rule: String, _ new: String) throws -> (rule: String, stays: String?) {
+        let node = try event(start, rule)
+        let move = Event.Move(node, to: try Time(text: new))
+        try move.apply()
+        return (node["repeat", default: ""], move.daysThatStay)
+    }
+
+    @Test func endOfARule() throws {
+        func end(_ start: String, _ day: String) throws -> String {
+            try Event.end(of: "FREQ=DAILY;COUNT=2", start: Time(text: start), onDay: Time(text: day))
+        }
+        #expect(try end("2027-03-01", "2027-03-20") == "UNTIL=20270320")
+        #expect(try end("2027-03-01T10:00", "2027-03-20") == "UNTIL=20270320T100000")
+        // Before and after summer time begins
+        #expect(try end("2027-03-01T10:00[Europe/Berlin]", "2027-03-20") == "UNTIL=20270320T090000Z")
+        #expect(try end("2027-03-01T10:00[Europe/Berlin]", "2027-03-30") == "UNTIL=20270330T080000Z")
+        #expect(throws: TypingError.self) { try end("2027-03-01T10:00[Europe/Berlin]", "2027-02-28") }
+        #expect(throws: TypingError.self) { try end("2027-03-01T10:00[Example/Nowhere]", "2027-03-20") }
+        #expect(Event.rule("FREQ=DAILY;COUNT=2;BYDAY=MO", end: "COUNT=5") == "FREQ=DAILY;BYDAY=MO;COUNT=5")
+        #expect(Event.end(of: "FREQ=DAILY;COUNT=2") == "COUNT=2" && Event.end(of: "FREQ=DAILY") == nil)
+    }
+
+    @Test func weekdaysMoveAlong() throws {
+        let weekly = "FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4", split = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU"
+        for (rule, new, expected) in [
+            (weekly, "2027-03-02T10:00", "FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4"), (weekly, "2027-02-28T10:00", "FREQ=WEEKLY;BYDAY=SU,TU;COUNT=4"),
+            (weekly, "2027-03-01T12:00", weekly), (weekly, "2027-03-08T10:00", weekly),
+            // The last time is on Friday, 12 March
+            ("FREQ=WEEKLY;BYDAY=MO,FR;UNTIL=20270313T100000", "2027-03-02T09:00", "FREQ=WEEKLY;BYDAY=TU,SA;UNTIL=20270313T090000"),
+            (split, "2027-03-02T10:00", "FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,MO;WKST=TU"),
+            ("FREQ=HOURLY;UNTIL=20270405", "2027-03-29", "FREQ=HOURLY;UNTIL=20270405"),
+        ] { #expect(try move("2027-03-01T10:00", rule, new).rule == expected) }
+        for (rule, days) in [("FREQ=MONTHLY;BYDAY=1MO", "BYDAY=1MO"), ("FREQ=WEEKLY;BYMONTH=3,4;BYDAY=MO;COUNT=9", "BYMONTH=3,4;BYDAY=MO")] {
+            #expect(try move("2027-03-01", rule, "2027-03-02") == (rule, days))
+            #expect(try move("2027-03-01", rule, "2027-03-01T10:00") == (rule, nil))
+        }
+        #expect(try move("2027-03-01", "FREQ=MONTHLY", "2027-03-02").stays == nil)
+    }
+
+    /// Also if weeks are left out, have positions, or begin on another day, and if the start isn't one of the weekdays
+    @Test func allWeekdaysMoveByTheSame() throws {
+        for frequency in ["DAILY", "WEEKLY"] {
+            for interval in 1...3 {
+                for days in ["MO", "SU", "MO,WE", "TU,SA,SU", "FR,MO", "MO,TU,WE,TH,FR"] {
+                    for other in ["", ";WKST=SU", ";WKST=TH", ";BYSETPOS=1", ";BYSETPOS=2,-1;WKST=WE"] {
+                        let rule = "FREQ=\(frequency);INTERVAL=\(interval);BYDAY=\(days)\(other)"
+                        for first in 1...7 {
+                            let start = Time.day(2027, 3, first)
+                            let before = Rule(rule, start: start, zone: nil)!.times(start: start.onClock).prefix(12).map { $0 / millisecondsPerDay }
+                            for by in stride(from: Int64(-8), through: 8, by: 3) {
+                                let new = try Time(kind: .day, value: start.value + by)
+                                let moved = try #require(Rule.move(rule, start: start, days: by))
+                                let after = Rule(moved, start: new, zone: nil)!.times(start: new.onClock).prefix(12).map { $0 / millisecondsPerDay - by }
+                                #expect(Array(after) == Array(before), "\(rule) to \(moved)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func singleTimes() throws {
+        let node = try event("2027-03-22T10:00[Europe/Berlin]", "FREQ=WEEKLY;UNTIL=20270405T080000Z")
+        let times = Array(Event(node)!.times())
+        #expect(times.count == 3)
+        let change = try Event(node)!.change(for: times[1])
+        change["status"] = "cancelled"
+        #expect(Event.hasEffect(change) && Array(Event(node)!.times()).count == 2)
+        // The change moves along, over the beginning of summer time
+        try Event.Move(node, to: Time(text: "2027-03-23T09:30[America/New_York]")).apply()
+        #expect(Event(node)!.times().map(\.of.description) == ["2027-03-23T09:30:00[America/New_York]", "2027-04-06T09:30:00[America/New_York]"])
+        let next = Event(node)!.nextTimes(6, from: .day(2027, 3, 24))
+        #expect(next.times.map(\.start.shown) == ["Tue 2027-04-06 09:30"] && !next.areFirst)
+        #expect(Event(node)!.nextTimes(6, from: .day(2029, 1, 1)).areFirst)
+        // One that was moved to now from much later
+        let late = try #require(Array(Event(node)!.times()).last)
+        try Event(node)!.change(for: late)["start"] = Time.day(2027, 3, 25)
+        #expect(Event(node)!.nextTimes(6, from: .day(2027, 3, 24)).times.map(\.start.shown) == ["Thu 2027-03-25"])
+        #expect(Event(try event("2020-01-01", "FREQ=DAILY"))!.nextTimes(2, from: .day(2027, 3, 24)).times.map(\.start.description)
+            == ["2027-03-24", "2027-03-25"])
+    }
+
+    @Test func asText() throws {
+        let node = try event("2026-03-28T19:00[Europe/Berlin]", "")
+        func shown(_ duration: String, _ zone: String?) throws -> String {
+            node["duration"] = try Time(text: duration)
+            return Event(node)!.times().next()!.shown(ownZone: zone)
+        }
+        #expect(try shown("PT1H30M", nil) == "Sat 2026-03-28 19:00–20:30 (Europe/Berlin)")
+        #expect(try shown("PT8H", "Europe/Berlin") == "Sat 2026-03-28 19:00 – Sun 2026-03-29 04:00")
+        node["start"] = Time.day(2026, 6, 12)
+        #expect(try shown("P3D", nil) == "Fri 2026-06-12 – Sun 2026-06-14" && shown("P1D", nil) == "Fri 2026-06-12")
+    }
+}
+
+struct AddressTests {
+    @Test func whatCanBeOpened() {
+        for (text, opening) in [
+            ("https://example.com/soup?a=1&b=2#salt", Address.Opening.directly), ("HTTP://example.com", .directly), ("http://[::1]:8080/", .directly),
+            ("binc://localhost/plan.binc", .directly), ("bincs://example.com/a/b.binc", .directly), ("mailto:walter@example.com", .afterAsking),
+            ("tel:5550100", .afterAsking), ("ssh://example.com", .afterAsking), ("javascript:alert(1)", .never), (" JavaScript:alert(1)", .never),
+            ("java\nscript:alert(1)", .never), ("\u{1}javascript:alert(1)", .never), ("data:text/html,hello", .never), ("file:///etc/hosts", .never),
+            ("vbscript:x", .never), ("blob:https://example.com/1", .never), ("java\r\nscript:alert(1)", .never),
+        ] { #expect(Address(text)?.opening == opening, "\(text)") }
+        for text in [
+            "", "soup", "example.com/soup", "example.com:8080/soup", "localhost:3000", "/soup", "//example.com/soup", "https://", "binc:plan",
+        ] { #expect(Address(text) == nil, "\(text)") }
+    }
+
+    /// The title and the start of an address can say anything
+    @Test func whereItLeadsTo() {
+        #expect(Address("https://example.com@example.net/")?.host == "example.net")
+        #expect(Address("https:\\\\example.net\\soup")?.host == "example.net")
+        #expect(Address("https://bücher.example/")?.host == "xn--bcher-kva.example")
+        #expect(Address("mailto:walter@example.com")?.host == nil)
+        #expect(Address("https://exam\nple.com/a\tb")?.url.absoluteString == "https://example.com/ab")
+    }
+
+    @Test func completing() {
+        for (text, whole) in [
+            ("example.com/soup", "https://example.com/soup"), (" example.com:8080 ", "https://example.com:8080"),
+            ("//example.com/a", "https://example.com/a"), ("localhost:3000", "https://localhost:3000"),
+        ] { #expect(Address.complete(text) == whole) }
+        for text in ["", "soup", "leek soup.", "https://example.com", "javascript:alert(1)"] { #expect(Address.complete(text) == nil, "\(text)") }
+    }
+}
+
+struct EditTests {
+    let d = BincDocument()
+
+    @Test func typedValues() throws {
+        for (type, text, value) in [
+            (ValueType.string, " a ", Value.string(" a ")), (.bool, "true", .bool(true)), (.u8, " 255", .uint8(255)), (.i24, "-8388608", .int24(Int24(exactly: -8388608 as Int32)!)),
+            (.f64, "1e3", .double(1000)), (.time, "P2D", .time(.days(2))), (.u64, "18446744073709551615", .uint64(.max)),
+        ] { #expect(try type.read(text) == value) }
+        for (type, text) in [
+            (ValueType.u8, "256"), (.u8, "-1"), (.i64, "+5"), (.u24, "16777216"), (.bool, "yes"), (.f64, "0x10"), (.f64, ""), (.time, "soon"), (.image, "a"),
+        ] { #expect(throws: TypingError.self, "\(text)") { try type.read(text) } }
+    }
+
+    @Test func unitsAndTexts() throws {
+        let node = try d.root.add(name: "A")
+        try node.set("weight", to: 80, unit: "kg")
+        try node.setKeepingUnit("weight", to: .double(81.5))
+        #expect(node.unit(of: "weight") == "kg" && d.describe(node["weight"]!, unit: "kg") == "81.5 kg" && Unit.shown("Cel") == "°C")
+        node["text"] = "The " + FormattedText("quick", ["strong": true]) + " fox é"
+        try node.setCharacters(of: "text", to: "The quicker fox é")
+        try node.setCharacters(of: "text", to: "The quicker fox è")
+        #expect(node.text("text").string == "The quicker fox è")
+        #expect(node.text("text").runs.map(\.text) == ["The ", "quicker", " fox è"])
+        try node.setCharacters(of: "text", to: "")
+        #expect(node.text("text").string == "")
+    }
+
+    @Test func moving() throws {
+        let nodes = try ["A", "B", "C", "D"].map { try d.root.add(name: $0) }
+        func names() -> String { d.root.subtree.dropFirst().map(\.name).joined() }
+        try d.root.take([nodes[1], nodes[0]], before: 3)
+        #expect(names() == "CABD")
+        try nodes[2].take([nodes[3]], before: nil)
+        #expect(names() == "CDAB" && nodes[3].parent == nodes[2])
+        #expect(!nodes[3].canTake([nodes[2]]) && nodes[0].canTake([nodes[2]]) && !d.root.canTake([d.root]))
+        #expect(Node.topmost([nodes[3], nodes[1], nodes[2]]) == [nodes[2], nodes[1]])
+        #expect(nodes[3].position(after: .out) == Position(parent: d.root, index: 1) && nodes[3].position(after: .into) == nil)
+        #expect(nodes[0].position(after: .into) == Position(parent: nodes[2], index: 1) && nodes[2].position(after: .up) == nil)
+        #expect(Node.neighbour(of: [nodes[0]]) == nodes[1] && Node.neighbour(of: [nodes[1]]) == nodes[0])
+        #expect(Node.neighbour(of: [nodes[0], nodes[1]]) == nodes[2] && Node.neighbour(of: [nodes[3]]) == nodes[2])
+    }
+
+    @Test func tasks() throws {
+        let tasks = try example("tasks")
+        let all = tasks.root.tasksBelow
+        #expect(all.count == 15 && all.map(\.depth).max() == 2)
+        let task = try d.root.addPrepared(Kind.task)
+        #expect(UUID(uuidString: task["uid", default: ""]) != nil && task.title == task["uid", default: ""])
+        try task.setTaskStatus(TaskStatus.completed, now: Date(timeIntervalSince1970: 1))
+        #expect(task.time("completed", .moment)?.description == "1970-01-01T00:00:01Z")
+        try task.setTaskStatus(TaskStatus.open)
+        #expect(task["status"] == nil && task["completed"] == nil && task.taskStatus == "needs-action")
+        #expect(tasks.mayAdd(Kind.person) && d.mayAdd(Kind.person))
+        d.type = "com.example.plan"
+        #expect(d.mayAdd(Kind.task) && !d.mayAdd(Kind.person))
+    }
+
+    @Test func xml() throws {
+        let xml = Data("<?xml version='1.0'?><shop b='2' a='1'><item>Milk &amp; <b>x</b> more</item><item/></shop>".utf8)
+        try d.root.addXML(xml)
+        let shop = d.root.children[0]
+        #expect(shop.type == "shop" && shop["a"] == "1" && shop.children.count == 2 && shop.children[0]["text"] == "Milk &  more")
+        #expect(throws: (any Error).self) { try d.root.addXML(Data("<a><b></a>".utf8)) }
+        #expect(d.root.children.count == 1 && d.history.count == 1)
+    }
+
+    @Test func words() throws {
+        let people = BincDocument()
+        let ann = try people.root.add(name: "Ann")
+        try people.assignID()
+        try d.addSource(people.id!, name: "People")
+        let node = try d.root.add("item", name: "Milk")
+        #expect(d.describe(d.history.last!) == "Added “Milk”, and 1 more")
+        node["n"] = 5
+        #expect(d.describe(d.history.last!) == "Set n of “Milk”")
+        #expect(try d.describe(d.reference(to: ann)) == "Ann (People#1)" && d.describe(d.reference(to: node)) == "Milk (#1)")
+        #expect(d.describe(Reference(node: 9)) == "#9" && d.describe(Reference(node: 9, source: 4)) == "4#9")
+        try d.addSnapshot("One")
+        #expect(d.describe(d.history.last!) == "One")
+    }
+
+    @Test func comparing() throws {
+        let nodes = try ["A", "B", "C", "D"].map { try d.root.add("x", name: $0) }
+        nodes[0]["n"] = 1
+        nodes[0]["a"] = try NDArray([1, 2], of: .uint8)
+        let comment = try nodes[1].addComment("Why?")
+        let old = try d.at(d.revision)
+        #expect(differences(from: old, to: d) == [])
+        try nodes[3].move(to: d.root, at: 0)
+        try nodes[0].set("n", to: 2, unit: "kg")
+        try nodes[0].array("a").update(at: [0], with: [9])
+        nodes[0].tags = ["t"]
+        try nodes[2].remove()
+        nodes[1].name = "B2"
+        try comment.resolve()
+        let new = try d.root.add(name: "E")
+        try new.add(name: "F")
+        let found = differences(from: old, to: d).map { "\($0.kind) \($0.title)" + ($0.new.map { ": \($0)" } ?? "") }
+        #expect(found == [
+            "removed “C”", "changed “D” moved", "changed “A”, n: 2 kg", "changed “A”, a: other contents", "added “A”, tag t",
+            "changed Name of node 2: B2", "added “E”", "added “F”", "changed Comment on “B2” resolved",
+        ])
+        #expect(movedChildren([1, 2, 3, 4], [2, 3, 4, 1]) == [1] && movedChildren([1, 2], [2, 3]) == [])
+    }
+
+    @MainActor @Test func searching() async throws {
+        let d = BincDocument()
+        let milk = try d.root.add("item", name: "Fresh Milk", attributes: ["amount": 25, "shop": "Bäcker"], tags: ["urgent"])
+        try milk.addComment("Oat instead?")
+        for (text, count) in [("milk", 1), ("ILK fre", 1), ("25 urgent", 1), ("BÄCK", 1), ("oat", 1), ("item", 1), ("bread", 0), ("", 0), ("milk bread", 0)] {
+            #expect(await Query(text).find(in: d)?.count == count, "\(text)")
+        }
+        let example = try example("tasks")
+        #expect(await Query("cake").find(in: example) == [9])
+    }
+
+    @Test func arrays() throws {
+        var table = ArrayExcerpt(try NDArray([[1, 2], [3, 4]], of: .int16))
+        #expect(table.rows == [["1", "2"], ["3", "4"]] && !table.hasMoreRows && !table.hasMoreColumns)
+        table = ArrayExcerpt(NDArray(.float, shape: [2, 1 << 25, 1 << 20]))
+        #expect(table.rows.count == 16 && table.rows[0].count == 8 && table.hasMoreRows && table.hasMoreColumns)
+        #expect(ArrayExcerpt(try NDArray([1.5, 2], of: .float16)).rows == [["1.5"], ["2.0"]] && ArrayExcerpt(NDArray(.uint8, shape: [0, 4])).rows == [])
+        let picture = try NDArray([[[1], [2], [3]], [[4], [5], [6]]], of: .uint8)
+        let small = picture.pixels(largest: 2)
+        #expect(small?.width == 2 && small?.height == 1 && small?.rgba == Data([1, 1, 1, 255, 3, 3, 3, 255]))
+        #expect(NDArray(.uint8, shape: [4, 4, 2]).pixels(largest: 2) == nil)
+        #expect(throws: TypingError("The file is a PDF. It has to be a PNG, JPEG, GIF or WebP image.")) { try readImage(Data("%PDF-1".utf8)) }
+    }
+}
