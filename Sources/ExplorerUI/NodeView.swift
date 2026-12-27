@@ -48,11 +48,11 @@ private struct Head: View {
             }
         }
         Row("Name") {
-            CommitField(store: store, text: node.name, prompt: "No name") { name in try store.tryEdit { node.name = name } }.id(node.id)
+            CommitField(store: store, text: node.name, prompt: "No name") { name in try store.tryEdit { node.name = name } }.id(store.viewID(node))
         }
         Row("Type") {
             HStack(spacing: 4) {
-                CommitField(store: store, text: node.type ?? "", prompt: node.typeID == 0 ? "No type" : node.typeName) { type in set(type: type) }.id(node.id)
+                CommitField(store: store, text: node.type ?? "", prompt: node.typeID == 0 ? "No type" : node.typeName) { type in set(type: type) }.id(store.viewID(node))
                 Menu {
                     ForEach(Kind.common, id: \.0) { type, title in Button(title) { set(type: type) } }
                     Divider()
@@ -76,13 +76,13 @@ private struct Head: View {
                         let new = tag.trimmingCharacters(in: .whitespaces)
                         if !new.isEmpty { store.edit { _ = node.tags.insert(new) } }
                         tag = ""
-                    }.id(node.id)
+                    }.id(store.viewID(node))
                 } else if node.tags.isEmpty {
                     Text("None").foregroundStyle(.secondary)
                 }
             }
         }
-        if node.id != 0 { Row("Id") { Text("\(node.id)").foregroundStyle(.secondary).textSelection(.enabled) } }
+        if node.id != 0 { Row("Id") { Text(isPreliminary(node.id) ? "The server hasn’t given it one yet" : String(node.id)).foregroundStyle(.secondary).textSelection(.enabled) } }
     }
 
     private func set(type: String) { store.edit { if type != node.type ?? "" { node.type = type.isEmpty ? nil : type } } }
@@ -105,7 +105,7 @@ struct AllValues: View {
         let attributes = node.attributes
         if attributes.isEmpty { Note("There are none.") }
         // Somebody can have thousands
-        ForEach(attributes.prefix(300), id: \.id) { attribute in AttributeRow(store: store, node: node, attribute: attribute).id("\(node.id) \(attribute.id)") }
+        ForEach(attributes.prefix(300), id: \.viewID) { attribute in AttributeRow(store: store, node: node, attribute: attribute).id("\(store.viewID(node)) \(attribute.viewID)") }
         if attributes.count > 300 { Note("and \(attributes.count - 300) more, which are not shown") }
     }
 }
@@ -271,4 +271,19 @@ private struct NewValue: View {
             close()
         } catch { self.error = store.text(of: error) }
     }
+}
+
+/// Nodes with fields, which stay the same when the server gives a new node its id
+struct StableNodes<Content: View>: View {
+    private struct Entry: Identifiable { let id: Int, node: Node }
+    let store: Store
+    let nodes: [Node]
+    @ViewBuilder let content: (Node) -> Content
+
+    var body: some View { ForEach(nodes.map { Entry(id: store.viewID($0), node: $0) }) { content($0.node) } }
+}
+
+extension Node.Attribute {
+    /// Its id can change when the server confirms it
+    fileprivate var viewID: String { name ?? "\(id)" }
 }

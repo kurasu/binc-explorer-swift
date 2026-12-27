@@ -9,10 +9,10 @@ let package = Package(
     dependencies: [.package(path: "../binc-swift")],
     targets: [
         // Everything that draws nothing
-        .target(name: "ExplorerCore", dependencies: [.product(name: "Binc", package: "binc-swift")]),
+        .target(name: "ExplorerCore", dependencies: [.product(name: "Binc", package: "binc-swift"), .product(name: "BincSync", package: "binc-swift")]),
         // The windows
-        .target(name: "ExplorerUI", dependencies: ["ExplorerCore", .product(name: "Binc", package: "binc-swift")]),
+        .target(name: "ExplorerUI", dependencies: ["ExplorerCore", .product(name: "Binc", package: "binc-swift"), .product(name: "BincSync", package: "binc-swift")]),
         .executableTarget(name: "BincExplorer", dependencies: ["ExplorerUI"]),
-        .testTarget(name: "ExplorerTests", dependencies: ["ExplorerCore", "ExplorerUI", .product(name: "Binc", package: "binc-swift")]),
+        .testTarget(name: "ExplorerTests", dependencies: ["ExplorerCore", "ExplorerUI", .product(name: "Binc", package: "binc-swift"), .product(name: "BincSync", package: "binc-swift")]),
     ]
 )

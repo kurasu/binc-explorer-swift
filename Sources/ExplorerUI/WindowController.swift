@@ -1,5 +1,6 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,7 +25,7 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
     public init(_ store: Store) {
         self.store = store
         tree = TreeController(store)
-        files = NSHostingController(rootView: FilesView(url: nil, recent: [], open: { _ in }))
+        files = NSHostingController(rootView: FilesView(url: nil, recent: [], services: store.services, open: { _ in }))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         super.init(window: window)
         window.minSize = NSSize(width: 640, height: 400)
@@ -34,8 +35,10 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
         shouldCascadeWindows = true
 
         let notices = NSHostingView(rootView: NoticesView(store: store, state: state))
-        notices.sizingOptions = [.intrinsicContentSize]
-        notices.setContentHuggingPriority(.required, for: .vertical)
+        notices.sizingOptions = []
+        let height = notices.heightAnchor.constraint(equalToConstant: 0)
+        height.isActive = true
+        notices.rootView.setHeight = { [weak height] in height?.constant = $0 }
         let stack = NSStackView(views: [notices, area])
         stack.orientation = .vertical
         stack.spacing = 0
@@ -99,16 +102,27 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
             if isInColumns { columns.refresh() } else { tree.refresh() }
         case .selection:
             if isInColumns { columns.showSelection() } else { tree.showSelection() }
+        case .people: if !isInColumns { tree.refresh() }
+        case .status, .moved: break
         }
         window?.toolbar?.validateVisibleItems()
     }
 
     /// Shows the files around the document
-    func showFiles(of url: URL?, open: @escaping (URL) -> Void) {
-        files.rootView = FilesView(url: url, recent: NSDocumentController.shared.recentDocumentURLs, open: open)
+    func showFiles(of url: URL?, _ address: ServerAddress? = nil, open: @escaping (URL) -> Void) {
+        files.rootView = FilesView(
+            url: url, address: address, recent: NSDocumentController.shared.recentDocumentURLs, services: store.services, window: { [weak self] in self?.window },
+            open: open)
     }
 
-    public func windowDidBecomeKey(_ notification: Notification) { store.reloadSources() }
+    public override func windowTitle(forDocumentDisplayName name: String) -> String { (document as? ExplorerDocument)?.title ?? name }
+
+    func showSidebar() { split.splitViewItems[0].animator().isCollapsed = false }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        store.reloadSources()
+        if !split.splitViewItems[0].isCollapsed { store.services.lookAgain() }
+    }
 
     /// Fields in the inspector have their own undo while somebody types
     private var typing: UndoManager? { (window?.firstResponder as? NSTextView)?.undoManager }
@@ -189,8 +203,57 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
     /// Others need an id of the document to refer to it
     @objc func allowReferences(_ sender: Any?) { store.edit { try store.document.assignID() } }
 
+    // MARK: Servers
+
+    private func open(_ address: ServerAddress) { store.openDocument(URL(string: address.description)!, 0) }
+
+    /// Also without a document
+    @objc func openAddress(_ sender: Any?) {
+        Task {
+            guard let address = await store.services.askForAddress("Open a server, or a document on one", "Open", window) else { return }
+            if address.isDocument { return open(address) }
+            store.services.add(place: address)
+            showSidebar()
+        }
+    }
+
+    @objc func newOnServer(_ sender: Any?) {
+        Task {
+            let folder = store.server?.address.withoutTrash.folder
+            if let new = await store.services.put(BincDocument(), in: folder, name: "New.binc", isNew: true, window) { open(new) }
+        }
+    }
+
+    @objc func putOnServer(_ sender: Any?) {
+        store.finishEditing()
+        Task {
+            guard let copy = store.edit({ try store.server?.makeCopy() ?? store.document }) else { return }
+            let name = store.server.map { title(of: $0.address) + " copy" } ?? store.document.url?.deletingPathExtension().lastPathComponent ?? store.document.root.title
+            let folder = store.server?.address.withoutTrash.folder
+            if let new = await store.services.put(copy, in: folder, name: name + ".binc", isNew: false, window) { open(new) }
+        }
+    }
+
+    @objc func moveOnServer(_ sender: Any?) {
+        store.finishEditing()
+        guard let server = store.server else { return }
+        Task { await store.services.move(.init(server), window) }
+    }
+
+    @objc func deleteOnServer(_ sender: Any?) {
+        store.finishEditing()
+        guard let server = store.server else { return }
+        Task { await store.services.delete(.init(server), window) }
+    }
+
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(moveOnServer):
+            item.title = store.server.map { $0.isInTrash || $0.isGone } == true ? "Put Back…" : "Rename or Move on Server…"
+            return store.server?.isReceived == true
+        case #selector(deleteOnServer):
+            item.title = store.server?.isInTrash == true ? "Remove for Good…" : "Put into the Trash…"
+            return store.server?.isReceived == true && store.server?.isGone == false
         case #selector(undoEdit): return typing?.canUndo == true || store.canUndo
         case #selector(redoEdit): return typing?.canRedo == true || store.canRedo
         case #selector(addNodeAfter), #selector(addNodeInside), #selector(addTypedNode), #selector(importXML), #selector(writeComment): return store.isEditable
@@ -214,7 +277,7 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
     // MARK: The toolbar
 
     public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .init("add"), .init("view"), .flexibleSpace, .init("search"), .inspectorTrackingSeparator, .flexibleSpace, .toggleInspector]
+        [.toggleSidebar, .sidebarTrackingSeparator, .init("add"), .init("view"), .flexibleSpace, .init("people"), .init("search"), .inspectorTrackingSeparator, .flexibleSpace, .toggleInspector]
     }
 
     public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
@@ -222,6 +285,14 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
     public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar: Bool) -> NSToolbarItem? {
         switch identifier.rawValue {
         case "search": return searchItem
+        case "people":
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "People"
+            let view = NSHostingView(rootView: PeopleView(store: store))
+            view.sizingOptions = [.intrinsicContentSize]
+            item.view = view
+            item.isBordered = false
+            return item
         case "add":
             let item = NSMenuToolbarItem(itemIdentifier: identifier)
             item.label = "Add"

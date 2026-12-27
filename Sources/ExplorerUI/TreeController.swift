@@ -1,5 +1,6 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 
 /// The tree of a document. Only the rows on the screen have views, so that a large document isn't slower than a small one.
@@ -9,10 +10,7 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
     let outline = TreeView()
     private let scroll = NSScrollView()
 
-    /// The outline view needs objects, and they have to stay the same
-    private var items: [Int: TreeItem] = [:]
-    /// What the outline view knows about each node, to tell it only what has changed
-    private var childIDs: [Int: [Int]] = [:]
+    private let items = TreeItems()
     private var isUpdating = false
 
     static let nodeType = NSPasteboard.PasteboardType("binc.explorer.node")
@@ -59,18 +57,14 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
     override func viewDidLoad() {
         super.viewDidLoad()
         outline.reloadData()
-        outline.expandItem(item(0))
-        // A small document is easier to understand at once
-        if store.shown.root.subtree.prefix(41).count <= 40 { outline.expandItem(item(0), expandChildren: true) }
+        expandFirst()
         showSelection()
     }
 
-    private func item(_ id: Int) -> TreeItem {
-        if let item = items[id] { return item }
-        let item = TreeItem(id)
-        items[id] = item
-        return item
-    }
+    /// A small document is easier to understand at once
+    private func expandFirst() { outline.expandItem(item(0), expandChildren: store.shown.root.subtree.prefix(41).count <= 40) }
+
+    private func item(_ id: Int) -> TreeItem { items.item(id) }
 
     private func node(_ item: Any?) -> Node? { (item as? TreeItem).flatMap { store.node($0.id) } }
     private func node(at row: Int) -> Node? { row >= 0 ? node(outline.item(atRow: row)) : nil }
@@ -80,20 +74,26 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
     /// Show the document as it is now
     func refresh() {
         guard isViewLoaded else { return }
+        if store.server != nil { items.follow(store.document) }
+        // This is done when the name is typed, or somebody else could take the field away at any time
+        if renaming != nil { return }
         isUpdating = true
-        for (id, old) in childIDs {
+        // It was empty, or a server has just sent it
+        let isNew = items.childIDs[0]?.isEmpty ?? true
+        for (id, old) in items.childIDs {
             guard let node = store.node(id) else {
-                childIDs[id] = nil
-                items[id] = nil
+                items.remove(id)
                 continue
             }
             let new = node.children.map(\.id)
             if new != old {
-                childIDs[id] = new
+                items.childIDs[id] = new
                 outline.reloadItem(item(id), reloadChildren: true)
-                // What gets into an empty document should be visible
-                if id == 0, old.isEmpty { outline.expandItem(item(0)) }
             }
+        }
+        if isNew, !store.shown.root.children.isEmpty {
+            outline.reloadItem(item(0), reloadChildren: true)
+            if store.server != nil { expandFirst() } else { outline.expandItem(item(0)) }
         }
         // Also whether they can be expanded. What isn't visible asks for all of this later.
         let rows = Range(outline.rows(in: outline.visibleRect)) ?? 0..<0
@@ -134,13 +134,13 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
         guard let node = node(item) else { return item == nil ? 1 : 0 }
         let ids = node.children.map(\.id)
-        childIDs[node.id] = ids
+        items.childIDs[node.id] = ids
         return ids.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         guard let id = (item as? TreeItem)?.id else { return self.item(0) }
-        return self.item(childIDs[id]![index])
+        return self.item(items.childIDs[id]![index])
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { node(item).map { !$0.children.isEmpty } ?? false }
@@ -159,7 +159,7 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
                 .strikethroughStyle: isDone ? 1 : 0, .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
             ]
             cell.textField?.attributedStringValue = NSAttributedString(string: node.title, attributes: style)
-            cell.show(tags: node.tags.sorted(), comments: node.comments.count { !$0.isResolved })
+            cell.show(tags: node.tags.sorted(), comments: node.comments.count { !$0.isResolved }, people: store.people(at: node.id))
             cell.isFound = store.isFound(node.id)
         case "type": cell.textField?.stringValue = node.typeName
         default: cell.textField?.stringValue = summary(of: node)
@@ -275,8 +275,44 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
 }
 
 final class TreeItem: NSObject {
-    let id: Int
+    fileprivate(set) var id: Int
     init(_ id: Int) { self.id = id }
+}
+
+/// The views of AppKit need objects for the nodes, and these have to stay the same
+@MainActor
+final class TreeItems {
+    private var items: [Int: TreeItem] = [:]
+    /// What the view knows about each node, to tell it only what has changed
+    var childIDs: [Int: [Int]] = [:]
+
+    func item(_ id: Int) -> TreeItem {
+        if let item = items[id] { return item }
+        let item = TreeItem(id)
+        items[id] = item
+        return item
+    }
+
+    func remove(_ id: Int) {
+        items[id] = nil
+        childIDs[id] = nil
+    }
+
+    /// New nodes get another id when the server has confirmed them
+    func follow(_ document: BincDocument) {
+        for (id, item) in items where isPreliminary(id) {
+            let new = document.currentID(of: id)
+            if new == id { continue }
+            items[id] = nil
+            item.id = new
+            items[new] = item
+        }
+        for (id, children) in childIDs {
+            if children.contains(where: isPreliminary) { childIDs[id] = children.map { document.currentID(of: $0) } }
+            let new = document.currentID(of: id)
+            if new != id { childIDs[new] = childIDs.removeValue(forKey: id) }
+        }
+    }
 }
 
 /// The keys that only mean something while the tree has them
@@ -356,9 +392,15 @@ final class TreeCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(tags: [String], comments: Int) {
+    func show(tags: [String], comments: Int, people: [ServerDocument.Person]) {
         let text = tags.map { "#\($0)" } + (comments > 0 ? ["💬 \(comments)"] : [])
-        labels.stringValue = text.joined(separator: " ")
+        let all = NSMutableAttributedString(string: text.joined(separator: " "), attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+        for person in people.prefix(3) {
+            let name = "\(all.length == 0 ? "" : " ")● \(person.name.isEmpty ? "Somebody" : person.name)"
+            all.append(NSAttributedString(string: name, attributes: [.foregroundColor: color(of: person)]))
+        }
+        all.addAttribute(.font, value: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), range: NSRange(location: 0, length: all.length))
+        labels.attributedStringValue = all
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -1,8 +1,7 @@
 # binc-explorer-swift
 
-Shows and edits any [binc](https://github.com/kurasu/binc) document in a file. A Mac program with AppKit and SwiftUI, on the library in
-`../binc-swift`. It covers the same ground as the explorer in Rust (`../binc-rs/explorer`), **but only for files:** the library in Swift
-doesn't speak the protocol for servers.
+Shows and edits any [binc](https://github.com/kurasu/binc) document, in a file or on a server. A Mac program with AppKit and SwiftUI, on the
+library in `../binc-swift`. It covers the same ground as the explorer in Rust (`../binc-rs/explorer`).
 
 ```bash
 ./make-app.sh
@@ -14,12 +13,14 @@ makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer som
 
 - Create, open, save, save as, save a copy. Several windows and tabs, recent files, and a question before changes are lost
 - The files next to the document, and folders in there
+- Documents on servers, see below
 - Damaged files, as far as they can be read. Files that are in use or can't be changed open for reading.
 - The nodes as a tree, or in columns. Add, rename, remove and move them, also several, by dragging or with keys
 - Type, name and tags
 - Values of all types: text, numbers with units, times, references, pictures, binary data, arrays as tables or pictures. Formatted text can be
   changed, and keeps its formats, which can't be changed here.
-- References as links, also to other files, which only open for reading. Those outside of the folder have to be allowed first.
+- References as links, also to other files and documents on servers, which only open for reading. Those outside of the folder have to be
+  allowed first, and a document from a server never leads to a file.
 - Comments: threads, answer, resolve, edit, remove. What was typed but not sent stays with its node.
 - History: all changes or only named versions, every earlier state, what a change did, and the differences to the last version and to now
 - Undo and redo, also of what was done before the file was opened
@@ -28,6 +29,19 @@ makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer som
 - Forms for `binc.task`, `binc.person`, `binc.participant`, `binc.event`, `binc.event.change`, `binc.bookmark` and `binc.folder`, next to the list
   of all values. Whatever a form doesn't know stays in the document. If the start of an event moves, the times that are different, and the
   weekdays and the end of the rule, move along, or it is refused if the rule can't follow.
+
+## Servers
+
+File > Open Address… (⇧⌘O) takes the address of a server, such as `bincs://example.com`, or of a document there. Servers stay in the sidebar,
+with their folders, documents and trash. The app also opens `binc://`, `bincs://` and `binc+tcp://` addresses from other programs.
+
+- Edits are sent at once, so there is nothing to save. What others do is visible at once, also who is there and what they have selected.
+- Without a connection, everything goes on, and is sent later, also after the app was closed. The window says how much isn't sent yet.
+- Logging in with the browser. The app names the server and the provider first. Logins are in the keychain, separate from those of `binc login`.
+- New documents, and copies of files on a server. Rename, move, put into the trash, put back, remove for good, empty the trash, in File > Server
+  and with a right click in the sidebar
+- If the server has removed the history that would tell whether a change has arrived, the window asks what to do with it.
+- Undo reverses only what was done in this window, and only where nobody has changed it since.
 
 ## Keys
 
@@ -43,13 +57,17 @@ The menus show most of them. These work while the nodes have the cursor:
 
 ## What is missing
 
-- **Servers,** and with them logins, who else is there, and the trash. A `binc://` address in a document is shown, but not opened.
+- If somebody else changes a text while it is being typed in a field, the field wins when the cursor leaves it.
+- Windows with documents on servers don't come back when the app starts again. They are in the sidebar.
+- Logging in with a code on another device
+- The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
+  `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
 - Removing old history (compaction). The library doesn't have it.
 - An event can't be split into "this one and all that follow", and there is no dialog for unusual rules, which are typed.
 - Tables show the first rows and columns of an array, and can't be edited.
 - A symbol for the program
 
-Not tried: VoiceOver, Macs with Intel, and macOS before 27.
+Not tried: servers with a real provider for logins, VoiceOver, Macs with Intel, and macOS before 27.
 
 ## Large documents
 
@@ -76,7 +94,7 @@ EXPLORER_SPEED=1 swift test -c release -Xswiftc -enable-testing --scratch-path .
 swift test
 ```
 
-They need `../binc-rs` for its example files. `WindowTests` uses real windows behind the desktop, where nobody sees them. After a change to the layout, look
+They need `../binc-rs` for its example files, and for its server: `cargo build -p binc-server -p fake-provider`. Without that, `ServerTests` are skipped. `WindowTests` uses real windows behind the desktop, where nobody sees them. After a change to the layout, look
 at the pictures:
 
 ```bash

@@ -31,6 +31,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
             <key>NSDocumentClass</key><string>ExplorerDocument</string>
         </dict>
     </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>Binc document on a server</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>CFBundleURLSchemes</key><array><string>binc</string><string>bincs</string><string>binc+tcp</string></array>
+        </dict>
+    </array>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

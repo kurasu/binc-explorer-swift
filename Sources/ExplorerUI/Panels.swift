@@ -1,5 +1,6 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 import Observation
 import SwiftUI
@@ -42,6 +43,8 @@ struct InspectorView: View {
 struct NoticesView: View {
     let store: Store
     @Bindable var state: WindowState
+    /// How much room it needs, which depends on the width
+    var setHeight: (CGFloat) -> Void = { _ in }
     @State private var name = ""
 
     var body: some View {
@@ -55,6 +58,7 @@ struct NoticesView: View {
                     Button("Back to Now") { store.show(nil) }
                 }
             }
+            serverNotices
             ForEach(store.notices, id: \.self) { notice in line("info.circle.fill", .blue, notice) { EmptyView() } }
             if !store.query.isEmpty {
                 let found = store.found
@@ -70,6 +74,9 @@ struct NoticesView: View {
                 }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setHeight($0) }
+        .frame(maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: $state.isNaming) {
             VStack(alignment: .leading) {
                 Text("Name this version").font(.headline)
@@ -81,6 +88,48 @@ struct NoticesView: View {
                     Button("Add", action: finish).keyboardShortcut(.defaultAction)
                 }
             }.padding().frame(width: 360)
+        }
+    }
+
+    @ViewBuilder private var serverNotices: some View {
+        if let server = store.server, let status = store.status {
+            let count = store.unsent
+            let unsent = count == 0 ? "" : count == 1 ? " 1 change is not sent yet." : " \(count) changes are not sent yet."
+            switch status {
+            case .live: EmptyView()
+            case .opening:
+                if !server.isReceived { line("arrow.down.circle", .blue, "Getting the document from \(server.address.host)…") { EmptyView() } }
+            case .offline(let reason):
+                let what = server.isReceived ? "You can go on, and everything is sent later." : "The document isn’t here yet."
+                line("wifi.slash", .orange, "There is no connection to \(server.address.host): \(reason). \(what)\(unsent)") {
+                    Button("Try Again") { store.changeServer { $0.retry() } }
+                }
+            case .failed where server.isGone:
+                line("trash", .orange, "The server doesn’t have this document any more. This is your copy of it.\(unsent)") {
+                    Button("Put Back…") { Task { await store.services.move(.init(server), NSApp.keyWindow) } }
+                }
+            case .failed(let reason):
+                line("exclamationmark.triangle.fill", .red, "\(server.address.host) says: \(reason).\(unsent)") {
+                    Button("Try Again") { store.changeServer { $0.retry() } }
+                    if count > 0 { Button("Give Up Changes") { store.changeServer { $0.discard() } } }
+                }
+            case .loginNeeded(let info): LoginLine(services: store.services, server: server.address, info: info, isWide: true).padding(12).background(.blue.opacity(0.1))
+            }
+            if server.isInTrash, !server.isGone {
+                line("trash", .orange, "This document is in the trash of the server.") {
+                    Button("Put Back…") { Task { await store.services.move(.init(server), NSApp.keyWindow) } }
+                }
+            }
+            if server.unclear > 0 {
+                line("questionmark.circle.fill", .orange, (server.unclear == 1 ? "The server may already have 1 change from here" : "The server may already have \(server.unclear) changes from here")
+                    + ", but it has removed that part of its history. If you send them again, they could be there twice. If you give them up, they could be missing.") {
+                    Button("Send Again") { store.changeServer { $0.sendAgain() } }
+                    Button("Give Up") { store.changeServer { $0.discardUnclear() } }
+                }
+            }
+            if let problem = server.storageProblem {
+                line("externaldrive.badge.exclamationmark", .orange, "Changes that aren’t sent are lost when this window closes: \(problem)") { EmptyView() }
+            }
         }
     }
 
@@ -102,10 +151,13 @@ struct NoticesView: View {
     }
 }
 
-/// The documents next to this one, and what was opened last
+/// The documents next to this one, those on servers, and what was opened last
 struct FilesView: View {
     let url: URL?
+    var address: ServerAddress?
     let recent: [URL]
+    let services: Services
+    var window: () -> NSWindow? = { nil }
     let open: (URL) -> Void
 
     var body: some View {
@@ -113,11 +165,27 @@ struct FilesView: View {
             if let folder = url?.deletingLastPathComponent() {
                 Section(folder.lastPathComponent) { FolderContents(folder: folder, current: url, open: open) }
             }
+            ServerList(services: services, current: address, window: window) { open(URL(string: $0.description)!) }
             Section("Recent") {
-                ForEach(recent, id: \.self) { file in FileRow(url: file, isCurrent: file == url, open: open) }
-                if recent.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
+                ForEach(services.recent, id: \.self) { address in
+                    Button { open(URL(string: address.description)!) } label: { DocumentLabel(name: title(of: address), isCurrent: address == self.address, isOnServer: true) }
+                        .buttonStyle(.plain).help(address.title)
+                }
+                ForEach(recent.filter(\.isFileURL), id: \.self) { file in FileRow(url: file, isCurrent: file == url, open: open) }
+                if recent.isEmpty, services.recent.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
             }
         }.listStyle(.sidebar)
+    }
+}
+
+struct DocumentLabel: View {
+    let name: String
+    let isCurrent: Bool
+    var isOnServer = false
+
+    var body: some View {
+        Label(name, systemImage: isOnServer ? "network" : isCurrent ? "doc.text.fill" : "doc.text").fontWeight(isCurrent ? .semibold : .regular)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
     }
 }
 
@@ -173,8 +241,7 @@ private struct FileRow: View {
 
     var body: some View {
         Button { open(url) } label: {
-            Label(url.deletingPathExtension().lastPathComponent, systemImage: isCurrent ? "doc.text.fill" : "doc.text").fontWeight(isCurrent ? .semibold : .regular)
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+            DocumentLabel(name: url.deletingPathExtension().lastPathComponent, isCurrent: isCurrent)
         }.buttonStyle(.plain).help(url.path)
     }
 }

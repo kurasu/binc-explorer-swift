@@ -7,8 +7,7 @@ import ExplorerCore
 final class ColumnsController: NSViewController, NSBrowserDelegate {
     private let store: Store
     let browser = ColumnsView()
-    private var items: [Int: TreeItem] = [:]
-    private var childIDs: [Int: [Int]] = [:]
+    private let items = TreeItems()
     private var isUpdating = false
 
     init(_ store: Store) {
@@ -46,25 +45,18 @@ final class ColumnsController: NSViewController, NSBrowserDelegate {
         showSelection()
     }
 
-    private func item(_ id: Int) -> TreeItem {
-        if let item = items[id] { return item }
-        let item = TreeItem(id)
-        items[id] = item
-        return item
-    }
-
     private func node(_ item: Any?) -> Node? { store.node((item as? TreeItem)?.id ?? 0) }
 
-    func rootItem(for browser: NSBrowser) -> Any? { item(0) }
+    func rootItem(for browser: NSBrowser) -> Any? { items.item(0) }
 
     func browser(_ browser: NSBrowser, numberOfChildrenOfItem item: Any?) -> Int {
         guard let node = node(item) else { return 0 }
         let ids = node.children.map(\.id)
-        childIDs[node.id] = ids
+        items.childIDs[node.id] = ids
         return ids.count
     }
 
-    func browser(_ browser: NSBrowser, child index: Int, ofItem item: Any?) -> Any { self.item(childIDs[(item as? TreeItem)?.id ?? 0]![index]) }
+    func browser(_ browser: NSBrowser, child index: Int, ofItem item: Any?) -> Any { items.item(items.childIDs[(item as? TreeItem)?.id ?? 0]![index]) }
 
     func browser(_ browser: NSBrowser, isLeafItem item: Any?) -> Bool { node(item)?.children.isEmpty ?? true }
 
@@ -86,8 +78,19 @@ final class ColumnsController: NSViewController, NSBrowserDelegate {
 
     func refresh() {
         guard isViewLoaded else { return }
+        if store.server != nil { items.follow(store.document) }
         isUpdating = true
-        browser.loadColumnZero()
+        let columns = 0...max(0, browser.lastColumn)
+        let isSame = columns.allSatisfy { column in
+            guard let id = column == 0 ? 0 : (browser.parentForItems(inColumn: column) as? TreeItem)?.id else { return false }
+            return store.node(id).map { $0.children.map(\.id) } == items.childIDs[id]
+        }
+        if isSame {
+            // Others can change something at any time, and the columns shouldn't move then
+            for column in columns { browser.reloadData(forRowIndexes: IndexSet(integersIn: 0..<(items.childIDs[column == 0 ? 0 : (browser.parentForItems(inColumn: column) as? TreeItem)?.id ?? 0]?.count ?? 0)), inColumn: column) }
+        } else {
+            browser.loadColumnZero()
+        }
         isUpdating = false
         showSelection()
     }

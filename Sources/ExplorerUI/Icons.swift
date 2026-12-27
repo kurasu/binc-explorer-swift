@@ -1,5 +1,6 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 
 /// The symbol for a node, and its color if it isn't the usual one
@@ -36,4 +37,11 @@ func image(ofSymbol name: String) -> NSImage? {
         .withSymbolConfiguration(.init(pointSize: small ? 5 : 13, weight: .regular))
     images[name] = image
     return image
+}
+
+/// Everybody sees the same color for somebody, as long as the names are the same
+@MainActor
+func color(of person: ServerDocument.Person) -> NSColor {
+    let colors: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemGreen, .systemIndigo, .systemBrown, .systemTeal]
+    return colors[person.name.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xffff } % colors.count]
 }

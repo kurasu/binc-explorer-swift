@@ -47,7 +47,7 @@ struct Note: View {
 
     var body: some View {
         Text(text).font(.caption).foregroundStyle(isWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -121,7 +121,7 @@ struct TextValueField: View {
                 }
             }
         }
-        .id("\(node.id) \(name)")
+        .id("\(store.viewID(node)) \(name)")
         if let value, String(bincValue: value) == nil { OtherValue(store: store, value: value) }
     }
 }
@@ -152,7 +152,7 @@ struct TimeField: View {
                 let text = text.trimmingCharacters(in: .whitespaces)
                 try store(text.isEmpty ? nil : use.read(text))
             }
-            .id("\(node.id) \(name)")
+            .id("\(store.viewID(node)) \(name)")
             if use == .planned || use == .birthday {
                 Button("Choose a day", systemImage: "calendar") { isChoosing = true }.labelStyle(.iconOnly).buttonStyle(.borderless)
                     .disabled(!store.isEditable)
@@ -310,9 +310,10 @@ struct SourceNote: View {
         switch store.source(source) {
         case .open: Note("In “\(name)”")
         case .missing: Note("“\(name)” can't be found, so this is the name from before.", isWarning: true)
-        case .onServer: Note("“\(name)” is on a server, which this program can't reach.", isWarning: true)
-        case .needsPermission(let url):
-            Note("“\(name)” is outside of the folder of this document: \(url.path)", isWarning: true)
+        case .opening: Note("“\(name)” is being opened…")
+        case .failed(let reason): Note("“\(name)” can't be opened: \(reason).", isWarning: true)
+        case .needsPermission(let place):
+            Note("“\(name)” is outside of the folder of this document: \(place)", isWarning: true)
             Button("Open It for Reading") { store.allowSource(source) }.controlSize(.small)
         }
     }
@@ -368,8 +369,18 @@ struct NodeChooser: View {
             HStack {
                 if wanted != nil { Toggle("All nodes", isOn: $isAll) }
                 Spacer()
-                Button("From Another File…") {
-                    if let url = chooseFile(message: "Choose a binc document with what you want to refer to.") { _ = store.addSource(url) }
+                // Others couldn't open a file on this computer
+                if store.server == nil {
+                    Button("From Another File…") {
+                        if let url = chooseFile(message: "Choose a binc document with what you want to refer to.") { _ = store.addSource(url) }
+                    }
+                }
+                Button("From a Server…") {
+                    Task {
+                        let start = store.server.map { $0.address.withoutTrash.folder.title + "/" } ?? "bincs://"
+                        let address = await store.services.askForAddress("A document with what you want to refer to", "Add", nil, start: start)
+                        if let address { await store.addSource(address) }
+                    }
                 }
             }.controlSize(.small)
         }.padding().frame(width: 340)

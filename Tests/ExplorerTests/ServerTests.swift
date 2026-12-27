@@ -1,0 +1,332 @@
+import AppKit
+import Binc
+import BincSync
+import ExplorerCore
+import SwiftUI
+import Testing
+
+@testable import ExplorerUI
+
+extension WindowTests {
+    /// With real servers. Nothing here uses the keychain, a browser, or the settings of the user.
+    @MainActor @Suite(.enabled(if: hasServer), .serialized, .timeLimit(.minutes(1)))
+    struct OnServers {
+        private let folder: Folder
+        private let services: Services
+        private let server: Program
+
+        init() async throws {
+            _ = WindowTests()
+            folder = try Folder()
+            server = try await Program.server(in: folder)
+            services = try Self.services()
+        }
+
+        static func services() throws -> Services {
+            let folder = try Folder()
+            let defaults = try #require(UserDefaults(suiteName: folder.url.path + "/defaults"))
+            let services = Services(folder: folder.url, logins: Logins(.file(folder.url.appending(path: "logins"))), defaults: defaults)
+            services.openBrowser = { _ in Issue.record("Nothing may open the browser") }
+            services.ask = { question, _ in
+                Issue.record("Nobody answers: \(question.title)")
+                return nil
+            }
+            return services
+        }
+
+        private func show(_ path: String, _ services: Services? = nil) async throws -> Shown {
+            let services = services ?? self.services
+            return Shown(Store(await services.servers.open(server.address(path)), services: services))
+        }
+
+        private func close(_ shown: Shown) async {
+            shown.window.close()
+            shown.store.close()
+            await shown.store.server?.close()
+        }
+
+        @Test func editingTogether() async throws {
+            try await services.servers.create(try WindowTests.small(), at: server.address("garden.binc"))
+            let shown = try await show("garden.binc")
+            let store = shown.store
+            try await wait("received") { store.server?.isReceived == true }
+            let other = await Servers().open(server.address("garden.binc"))
+            try await other.settle()
+            await shown.settle()
+            #expect(shown.tree.titles == ["Garden", "Trees", "Apple", "Birch", "Flowers", "Tulip"])
+
+            // The server gives a new node another id, and everything stays selected
+            let flowers = try #require(store.document.nodes(name: "Flowers").first)
+            store.select(flowers)
+            let new = try #require(store.addNode(inside: true))
+            let old = new.id
+            #expect(isPreliminary(old) && store.selection == [old])
+            // Somebody is typing a name while this happens, and while others change the tree
+            shown.tree.rename()
+            await shown.settle()
+            let editor = try #require(shown.window.firstResponder as? NSTextView)
+            editor.insertText("Ro", replacementRange: editor.selectedRange())
+            try other.document.root.add("group", name: "Bushes")
+            try #require(other.document.nodes(name: "Tulip").first).name = "Red tulip"
+            try await wait("confirmed") { store.unsent == 0 && !store.document.nodes(name: "Bushes").isEmpty && !store.document.nodes(name: "Red tulip").isEmpty }
+            #expect(shown.window.firstResponder === editor)
+            editor.insertText("se", replacementRange: editor.selectedRange())
+            editor.insertNewline(nil)
+            #expect(new.name == "Rose" && !isPreliminary(new.id) && store.selected == new)
+            #expect(shown.tree.titles == ["Garden", "Trees", "Apple", "Birch", "Flowers", "Red tulip", "Rose", "Bushes"])
+            #expect(shown.tree.outline.selectedRow == 6)
+            try await wait("the other one has it") { !other.document.nodes(name: "Rose").isEmpty }
+
+            // The same in a field of the inspector, with a node that is confirmed only later
+            server.stop()
+            try await wait("offline") { if case .offline = store.status { true } else { false } }
+            let late = try #require(store.addNode(inside: false))
+            store.edit { try late.set("text", to: "Old") }
+            await shown.settle()
+            #expect(store.unsent == 2)
+            await shown.picture("server-offline")
+            let field = try #require(shown.views(NSTextField.self).first { $0.isEditable && $0.stringValue == "Old" })
+            shown.window.makeFirstResponder(field)
+            await shown.settle()
+            let second = try #require(field.currentEditor() as? NSTextView)
+            second.selectAll(nil)
+            second.insertText("Ne", replacementRange: second.selectedRange())
+            try await server.start()
+            store.changeServer { $0.retry() }
+            try await wait("sent") { store.unsent == 0 && store.status == .live }
+            await shown.settle()
+            #expect(!isPreliminary(late.id) && shown.window.firstResponder === second)
+            second.insertText("w", replacementRange: second.selectedRange())
+            second.insertNewline(nil)
+            await shown.settle()
+            #expect(late["text", default: ""] == "New")
+
+            // Columns
+            shown.controller.show(columns: true)
+            await shown.settle()
+            let inside = try #require(store.addNode(inside: true))
+            store.edit { inside.name = "Below" }
+            try await wait("confirmed") { !isPreliminary(inside.id) }
+            #expect(store.selected == inside && shown.controller.columns.browser.selectionIndexPath?.count == 3)
+            let columns = shown.controller.columns
+            #expect(columns.browser(columns.browser, objectValueForItem: columns.browser.item(at: try #require(columns.browser.selectionIndexPath))) as? String == "Below")
+            shown.controller.show(columns: false)
+
+            // Undo takes back only what was done here
+            store.undo()
+            store.undo()
+            #expect(store.document.nodes(name: "Below").isEmpty && !store.document.nodes(name: "Red tulip").isEmpty)
+            await other.close()
+            await close(shown)
+        }
+
+        @Test func people() async throws {
+            try await services.servers.create(try WindowTests.small(), at: server.address("team/garden.binc"))
+            try await services.servers.create(BincDocument(), at: server.address("team/plans/summer.binc"))
+            try await services.servers.create(BincDocument(), at: server.address("notes.binc"))
+            services.add(place: server.address())
+            let shown = try await show("team/garden.binc")
+            let store = shown.store
+            let (first, second) = (await Servers().open(server.address("team/garden.binc")), await Servers().open(server.address("team/garden.binc")))
+            try await first.settle()
+            try await second.settle()
+            first.setPresence("Walter Sobchak", selecting: Array(first.document.nodes(name: "Birch")))
+            second.setPresence("Eva Lind", selecting: Array(second.document.nodes(name: "Tulip")))
+            try await wait("both are there") { store.people.count == 2 && store.people.allSatisfy { !$0.nodeIDs.isEmpty } }
+            let birch = try #require(store.document.nodes(name: "Birch").first)
+            #expect(store.people(at: birch.id).map(\.name) == ["Walter Sobchak"])
+            store.select(birch)
+            try await wait("they see it") { first.people.contains { $0.name == "Anna Berg" || $0.nodeIDs == [birch.id] } }
+
+            shown.controller.showFiles(of: nil, store.server?.address) { _ in }
+            shown.controller.showSidebar()
+            await shown.settle(500)
+            await shown.picture("server-people")
+            await second.close()
+            try await wait("one is gone") { store.people.count == 1 }
+            await first.close()
+            await close(shown)
+        }
+
+        @Test func movingAndDeleting() async throws {
+            let documents = WindowTests.documents
+            var answers = ["\(server.address("a/plans").description)", "nothing", "../b/garden.binc", ""]
+            var questions: [Question] = []
+            services.ask = { question, _ in
+                questions.append(question)
+                return answers.isEmpty ? nil : answers.removeFirst()
+            }
+            let address = try #require(await services.put(BincDocument(), in: server.address("a"), name: "New.binc", isNew: true, nil))
+            #expect(address == server.address("a/plans.binc") && questions[0].field == "binc://localhost:\(server.port)/a/New.binc")
+            #expect(try await services.servers.list(server.address("a")).map(\.name) == ["plans.binc"])
+
+            let document = await documents.open(address, services, display: false)
+            let connection = try #require(document.server)
+            try await connection.settle()
+            #expect(document.windowControllers[0].window?.title == "plans" && !document.isUnused && services.recent == [address] && services.places == [server.address()])
+            #expect(await documents.open(address, services, display: false) === document)
+            #expect(!document.validateUserInterfaceItem(NSMenuItem(title: "", action: #selector(NSDocument.save(_:)), keyEquivalent: "")))
+            document.store.edit { document.store.document.root.name = "Plans" }
+            #expect(!document.isDocumentEdited)
+            try await connection.settle()
+            #expect(document.windowControllers[0].window?.subtitle == "binc://localhost:\(server.port)/a")
+
+            // The dialog stays with what is wrong
+            try await services.servers.create(BincDocument(), at: server.address("a/nothing"))
+            answers[0] = "nothing"
+            await services.move(.init(connection), nil)
+            #expect(questions.count == 3 && questions[2].field == "nothing" && questions[2].text != questions[1].text)
+            try await wait("moved") { connection.address == server.address("b/garden.binc") }
+            #expect(document.windowControllers[0].window?.title == "garden" && services.recent == [server.address("b/garden.binc")])
+
+            await services.delete(.init(connection), nil)
+            #expect(questions.last?.title == "Put “garden.binc” into the trash?")
+            try await wait("in the trash") { connection.isInTrash }
+            #expect(document.windowControllers[0].window?.title == "garden" && services.recent.isEmpty)
+            let shown = Shown(document.store)
+            await shown.settle()
+            await shown.picture("server-trash")
+            #expect(try await services.servers.deleted(on: address.server).map(\.address) == [connection.address])
+
+            answers = ["/b/again.binc"]
+            await services.move(.init(connection), nil)
+            #expect(questions.last?.title == "Put “garden.binc” back" && questions.last?.field == "/b/garden.binc")
+            try await wait("put back") { connection.address == server.address("b/again.binc") }
+
+            // Removed for good, but it is still here
+            answers = ["", "", "/b/last.binc"]
+            await services.delete(.init(connection), nil)
+            try await wait("in the trash") { connection.isInTrash }
+            await services.delete(.init(connection), nil)
+            #expect(questions.last?.title == "Remove “again.binc” for good?")
+            connection.retry()
+            try await wait("gone") { connection.isGone }
+            await shown.settle()
+            await shown.picture("server-gone")
+            await services.move(.init(connection), nil)
+            try await wait("restored") { connection.status == .live && !connection.isGone }
+            #expect(connection.address == server.address("b/last.binc") && connection.document.root.name == "Plans")
+
+            // A copy as a file has what the server doesn't have yet
+            document.store.edit { document.store.document.root.name = "Newer" }
+            let file = folder.url.appending(path: "copy.binc")
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+                document.save(to: file, ofType: ExplorerDocument.typeName, for: .saveToOperation) { error in if let error { done.resume(throwing: error) } else { done.resume() } }
+            }
+            #expect(try BincDocument.openReadOnly(file).root.name == "Newer")
+
+            // Whoever opens it again at once waits until everything is sent
+            shown.window.close()
+            document.close()
+            let again = await documents.open(server.address("b/last.binc"), services, display: false)
+            #expect(again !== document && again.server?.storageProblem == nil && again.store.document.root.name == "Newer")
+            again.close()
+        }
+
+        @Test func loggingIn() async throws {
+            let (folder, services) = (try Folder(), try Self.services())
+            let config = folder.url.appending(path: "config.toml")
+            let provider = try await Program.provider(config)
+            defer { provider.stop() }
+            let files = try Folder()
+            let server = try await Program.server(in: files, ["--config", config.path])
+            services.add(place: server.address())
+            let shown = Shown(Store(await services.servers.open(server.address("plans.binc")), services: services))
+            let store = shown.store
+            try await wait("asked") { if case .loginNeeded = store.status { true } else { false } }
+            shown.controller.showFiles(of: nil, store.server?.address) { _ in }
+            shown.controller.showSidebar()
+            await shown.settle(500)
+            await shown.picture("server-login")
+            guard case .loginNeeded(let info)? = store.status else { return }
+
+            // Cancelled first, and refused by nobody
+            services.openBrowser = { _ in }
+            services.logIn(to: server.address(), info)
+            #expect(services.loggingIn == server.address())
+            services.cancelLogin()
+            #expect(services.loggingIn == nil)
+
+            services.openBrowser = { url in
+                Task { _ = try? await URLSession.shared.data(from: URL(string: url.absoluteString + "&login=alice")!) }
+            }
+            services.logIn(to: server.address(), info)
+            try await wait("logged in") { services.loggingIn == nil }
+            #expect(services.loginProblems.isEmpty)
+            try await services.servers.create(try WindowTests.small(), at: server.address("plans.binc"))
+            store.changeServer { $0.retry() }
+            try await wait("live") { store.status == .live }
+            #expect(store.document.root.name == "Garden")
+            await shown.settle(300)
+            await shown.picture("server-logged-in")
+
+            try await services.logOut(from: server.address())
+            try await wait("logged out") { if case .loginNeeded = store.status { true } else { false } }
+            await close(shown)
+        }
+
+        @Test func otherDocuments() async throws {
+            let people = BincDocument()
+            let walter = try people.root.add("binc.person", name: "Walter Sobchak")
+            try people.assignID()
+            let plan = BincDocument()
+            let source = try plan.addSource(try #require(people.id), name: "People", address: "team/people.binc")
+            let far = try plan.addSource(UUID(), name: "Far", address: "bincs://example.com/people.binc")
+            let local = try plan.addSource(UUID(), name: "Local", address: "file:///etc/passwd")
+            let task = try plan.root.add("binc.task", name: "Dig")
+            try task.set("assignee", to: Reference(node: walter.id, source: source.id, name: "Walter"))
+            try await services.servers.create(people, at: server.address("team/people.binc"))
+            try await services.servers.create(plan, at: server.address("plan.binc"))
+
+            let shown = try await show("plan.binc")
+            let store = shown.store
+            try await wait("received") { store.server?.isReceived == true }
+            let reference = Reference(node: walter.id, source: source.id, name: "Walter")
+            try await wait("opened") { store.follow(reference)?.name == "Walter Sobchak" }
+            guard case .needsPermission("bincs://example.com/people.binc") = store.source(far.id), case .missing = store.source(local.id) else {
+                Issue.record("other places need permission, and files are never opened")
+                return
+            }
+            var opened: [(URL, Int)] = []
+            store.openDocument = { opened.append(($0, $1)) }
+            store.go(to: reference)
+            #expect(opened.map(\.0.absoluteString) == [server.address("team/people.binc").description] && opened.map(\.1) == [walter.id])
+
+            // Another one, with the shortest address
+            let more = BincDocument()
+            more.root.name = "More"
+            try await services.servers.create(more, at: server.address("x y/more.binc"))
+            await store.addSource(server.address("x y/more.binc"))
+            #expect(store.message == nil && store.document.sources.last?.address == "x%20y/more.binc" && store.document.sources.last?.name == "More")
+            store.select(try #require(store.document.nodes(name: "Dig").first))
+            await shown.settle()
+            await shown.picture("server-reference")
+
+            // A document in a file asks first
+            let file = Store(BincDocument(), services: services)
+            await file.addSource(server.address("team/people.binc"))
+            #expect(file.document.sources.first?.address == server.address("team/people.binc").description)
+            let again = Store(try BincDocument(data: file.document.data), services: services)
+            guard case .needsPermission = again.source(1) else {
+                Issue.record("it has to ask")
+                return
+            }
+            again.allowSource(1)
+            try await wait("allowed") { if case .open = again.source(1) { true } else { false } }
+            file.close()
+            again.close()
+            await close(shown)
+        }
+
+        @Test func destinations() throws {
+            let from = try #require(ServerAddress("binc://host/a/b.binc"))
+            for (to, expected) in [
+                ("c.binc", "a/c.binc"), ("c/", "a/c/b.binc"), ("../c.binc", "c.binc"), ("/", "b.binc"), ("/x/./y.binc", "x/y.binc"),
+                ("binc://host/z.binc", "z.binc"), ("binc://host/z/", "z/b.binc"), ("binc://host", "b.binc"),
+            ] { #expect(try from.destination(to).path == expected, "\(to)") }
+            #expect(throws: TypingError.self) { try from.destination("../../c.binc") }
+            #expect(from.address(of: from.at("c.binc")) == "../c.binc" && from.address(of: from.at("a/d e.binc")) == "d%20e.binc")
+            #expect(from.source("../c.binc") == from.at("c.binc") && from.source("file:/x") == nil && from.source("../../x") == nil)
+        }
+    }
+}

@@ -1,5 +1,6 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 import Observation
 
@@ -9,6 +10,11 @@ import Observation
 public final class Store {
     /// The document as it is now
     @ObservationIgnored public let document: BincDocument
+    /// The connection, if the document is on a server
+    @ObservationIgnored public let server: ServerDocument?
+    @ObservationIgnored let services: Services
+    /// Counts up when something about the connection has changed
+    private var serverRevision = 0
     /// Counts up with every change of what is shown. Whoever reads `shown` is drawn again with it.
     public private(set) var revision = 0
 
@@ -42,7 +48,7 @@ public final class Store {
     /// Shows a node of another document
     @ObservationIgnored public var openDocument: (URL, Int) -> Void = { _, _ in }
     /// What isn't made with SwiftUI has to be told
-    enum Event { case document, selection, found }
+    enum Event { case document, selection, found, people, status, moved }
     @ObservationIgnored var listeners: [(Event) -> Void] = []
     private func tell(_ event: Event) { for listener in listeners { listener(event) } }
 
@@ -51,10 +57,24 @@ public final class Store {
 
     @ObservationIgnored private var sources: [Int: SourceState] = [:]
     @ObservationIgnored private var changes: (revision: Int, all: [BincDocument.Change])?
+    /// The sources that are on servers
+    @ObservationIgnored private var sourcesOnServers: [Int: ServerDocument] = [:]
+    /// A node to go to as soon as it is there
+    @ObservationIgnored private var wanted: Int?
+    /// For new nodes, the ids that they had first, by their current ones
+    @ObservationIgnored private var firstIDs: [Int: Int] = [:]
+    @ObservationIgnored private var preliminary: Set<Int> = []
 
-    public init(_ document: BincDocument) {
-        self.document = document
+    public init(_ document: BincDocument, services: Services = .shared) {
+        (self.document, server, self.services) = (document, nil, services)
         document.onChange = { [weak self] in self?.hasChanged() }
+    }
+
+    public init(_ server: ServerDocument, services: Services = .shared) {
+        (document, self.server, self.services) = (server.document, server, services)
+        document.onChange = { [weak self] in self?.hasChanged() }
+        server.onEvent = { [weak self] in self?.handle($0) }
+        tellOthers()
     }
 
     /// The state that is on the screen
@@ -76,7 +96,9 @@ public final class Store {
 
     private func hasChanged() {
         revision += 1
+        followIDs()
         keepSelection()
+        if let wanted, node(wanted) != nil { go(to: wanted) }
         if !query.isEmpty { find() }
         tell(.document)
     }
@@ -95,6 +117,13 @@ public final class Store {
         if ids.isEmpty || ids == selection { return }
         selection = ids
         tell(.selection)
+        tellOthers()
+    }
+
+    /// Select a node that may not have been received yet
+    public func go(to id: Int) {
+        wanted = node(id) == nil ? id : nil
+        select([id])
     }
 
     public func select(_ node: Node) { select([node.id]) }
@@ -244,6 +273,7 @@ public final class Store {
         finishEditing()
         attempt {
             past = try change.map { Past(change: $0, document: try document.at($0.end)) }
+            tellOthers()
             sources = [:]
             revision += 1
             keepSelection()
@@ -280,40 +310,85 @@ public final class Store {
 
     public enum SourceState {
         case open(BincDocument)
+        case opening
         case missing
-        /// It is outside of the folder of this document, so the user has to allow it
-        case needsPermission(URL)
-        /// It is on a server, which this program can't reach
-        case onServer
+        /// It is somewhere else than this document, so the user has to allow it. This is where.
+        case needsPermission(String)
+        /// It is on a server, and can't be read there
+        case failed(String)
     }
 
     public func source(_ id: Int) -> SourceState {
         let document = shown
+        _ = serverRevision
+        if let other = sourcesOnServers[id] { return state(of: other, document.sources.first { $0.id == id }) }
         if let known = sources[id] { return known }
         guard let source = document.sources.first(where: { $0.id == id }) else { return .missing }
         let state: SourceState
-        do {
-            if Address(source.address)?.isBinc == true {
-                state = .onServer
-            } else {
+        if let address = serverAddress(of: source) {
+            if let server, server.address.hasInFolder(address) {
+                openSource(id, at: address)
+                return .opening
+            }
+            state = .needsPermission(address.title)
+        } else if server != nil {
+            // A document from a server never leads to files here
+            state = .missing
+        } else {
+            do {
                 // Only a document with a file knows where the others are
                 state = try self.document.openSource(source).map(SourceState.open) ?? .missing
+            } catch BincError.outsideFolder(let url) {
+                state = .needsPermission(url.path)
+            } catch {
+                state = .missing
             }
-        } catch BincError.outsideFolder(let url) {
-            state = .needsPermission(url)
-        } catch {
-            state = .missing
         }
         sources[id] = state
         return state
     }
 
+    private func serverAddress(of source: BincDocument.Source) -> ServerAddress? {
+        server.map { $0.address.source(source.address) } ?? ServerAddress(source.address)
+    }
+
     /// Open a source although it is outside of the folder
     public func allowSource(_ id: Int) {
         guard let source = document.sources.first(where: { $0.id == id }) else { return }
+        if let address = serverAddress(of: source) { return openSource(id, at: address) }
         attempt {
             sources[id] = try document.openSource(source, allowingOutside: true).map(SourceState.open) ?? .missing
             revision += 1
+        }
+    }
+
+    private func openSource(_ id: Int, at address: ServerAddress) {
+        sources[id] = .opening
+        Task {
+            let other = await services.sources.open(address)
+            guard case .opening? = sources[id] else { return other.closeNow() }
+            use(other, as: id)
+        }
+    }
+
+    private func use(_ other: ServerDocument, as id: Int) {
+        sourcesOnServers[id] = other
+        let hasChanged = { [weak self] in
+            guard let self else { return }
+            serverRevision += 1
+            tell(.document)
+        }
+        other.document.onChange = hasChanged
+        other.onEvent = { _ in hasChanged() }
+        serverRevision += 1
+    }
+
+    private func state(of other: ServerDocument, _ source: BincDocument.Source?) -> SourceState {
+        if other.isReceived { return other.document.id == source?.documentID ? .open(other.document) : .missing }
+        switch other.status {
+        case .opening, .live: return .opening
+        case .offline(let reason), .failed(let reason): return .failed(reason)
+        case .loginNeeded: return .failed("it needs a login")
         }
     }
 
@@ -324,6 +399,8 @@ public final class Store {
             if case .open(let other) = state, let url = other.url, let new = try? BincDocument.openReadOnly(url, allowingDamage: true), new.id == other.id {
                 sources[id] = .open(new)
             } else if case .needsPermission = state {
+                continue
+            } else if case .opening = state {
                 continue
             } else {
                 sources[id] = nil
@@ -345,7 +422,13 @@ public final class Store {
             message = "The node can't be found. It was removed, or its document can't be opened."
             return
         }
-        if reference.source == 0 { select(node) } else if let url = node.document.url { openDocument(url, node.id) }
+        if reference.source == 0 {
+            select(node)
+        } else if let other = sourcesOnServers[reference.source], let url = URL(string: other.address.description) {
+            openDocument(url, node.id)
+        } else if let url = node.document.url {
+            openDocument(url, node.id)
+        }
     }
 
     /// Make another file a source of this document. Returns its id.
@@ -370,6 +453,24 @@ public final class Store {
         return source.id
     }
 
+    /// Make a document on a server a source of this one
+    func addSource(_ address: ServerAddress) async {
+        let other = await services.sources.open(address)
+        do {
+            try await other.settle()
+            guard let id = other.document.id else { throw "\(address.name) has no id, so nothing can refer to it." as TypingError }
+            if id == document.id { throw "This is the same document." as TypingError }
+            let name = other.document.root.name.isEmpty ? address.name.replacing(/\.binc$/, with: "") : other.document.root.name
+            let source = edit { try document.addSource(id, name: name, address: server?.address.address(of: address) ?? address.description) }
+            guard let source else { return other.closeNow() }
+            sourcesOnServers[source.id]?.closeNow()
+            use(other, as: source.id)
+        } catch {
+            message = text(of: error)
+            other.closeNow()
+        }
+    }
+
     /// The path of a file from another one, as the address of a source
     static func address(of url: URL, from document: URL?) -> String {
         var path = url.resolvingSymlinksInPath().path
@@ -383,8 +484,84 @@ public final class Store {
         return encoded.prefix { $0 != "/" }.contains(":") ? "./" + encoded : encoded
     }
 
+    // MARK: Servers
+
+    /// What the connection is like
+    var status: ServerDocument.Status? {
+        _ = serverRevision
+        return server?.status
+    }
+
+    /// The number of edits that the server doesn't have yet
+    var unsent: Int {
+        _ = (revision, serverRevision)
+        return server?.unsent ?? 0
+    }
+
+    var people: [ServerDocument.Person] {
+        _ = serverRevision
+        return server?.people ?? []
+    }
+
+    /// Those who have selected a node
+    func people(at id: Int) -> [ServerDocument.Person] { people.filter { $0.nodeIDs.contains(id) } }
+
+    private func handle(_ event: ServerDocument.Event) {
+        serverRevision += 1
+        switch event {
+        case .rejected(let reason): message = "A change was taken back: \(reason)."
+        case .status: tell(.status)
+        case .people: tell(.people)
+        case .moved: tell(.moved)
+        case .unclear, .notStored: break
+        }
+    }
+
+    /// Something was done with the connection that it doesn't tell by itself
+    func changeServer(_ change: (ServerDocument) -> Void) {
+        guard let server else { return }
+        change(server)
+        serverRevision += 1
+        tell(.status)
+    }
+
+    /// Show others what is selected here
+    private func tellOthers() { server?.setPresence(author, selecting: past == nil ? selectedNodes : []) }
+
+    /// New nodes get another id when the server has confirmed them
+    private func followIDs() {
+        if server == nil { return }
+        for id in preliminary {
+            let new = document.currentID(of: id)
+            if new == id { continue }
+            preliminary.remove(id)
+            firstIDs[new] = id
+        }
+        selection = selection.map { document.currentID(of: $0) }
+        let moved = drafts.keys.filter { document.currentID(of: $0) != $0 }
+        for id in moved { drafts[document.currentID(of: id)] = drafts.removeValue(forKey: id) }
+    }
+
+    /// The same for a node as long as the window is open, so that a field with the cursor stays the same one
+    func viewID(_ node: Node) -> Int {
+        let id = node.id
+        if isPreliminary(id) { preliminary.insert(id) }
+        return firstIDs[id] ?? id
+    }
+
+    /// The window is closed
+    func close() {
+        for other in sourcesOnServers.values { other.closeNow() }
+        sourcesOnServers = [:]
+        document.onChange = nil
+        server?.onEvent = nil
+    }
+
     func text(of error: any Error) -> String {
         let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 }
+
+/// Whether the server hasn't confirmed a node yet. Its id changes then.
+func isPreliminary(_ id: Int) -> Bool { id >= 1 << 31 }

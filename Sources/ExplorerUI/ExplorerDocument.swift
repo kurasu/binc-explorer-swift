@@ -1,17 +1,21 @@
 import AppKit
 import Binc
+import BincSync
 import ExplorerCore
 import Synchronization
 
 /// A document with its file. The library reads and writes the file, because it only adds to it and keeps it locked, and `NSDocument` has the
-/// panels, the list of recent files, and the question about changes that aren't saved.
+/// panels, the list of recent files, and the question about changes that aren't saved. A document on a server has no file, and is never saved,
+/// because the server gets every change at once.
 @objc(ExplorerDocument)
 public final class ExplorerDocument: NSDocument {
     /// Also in `Info.plist`
     nonisolated static let typeName = "io.github.kurasu.binc"
 
     /// The document, once the main thread has it
-    public private(set) lazy var store = connected(Store(takeRead()?.document ?? BincDocument()))
+    public private(set) lazy var store = connected(server.map { Store($0, services: services) } ?? Store(takeRead()?.document ?? BincDocument(), services: services))
+    public private(set) var server: ServerDocument?
+    private(set) lazy var services = Services.shared
     private var saved: (revision: Int, hash: Data)?
 
     /// What a thread has read. The main thread takes it over, because a large file would block the window.
@@ -34,6 +38,12 @@ public final class ExplorerDocument: NSDocument {
     // Swift warns about this, but AppKit does it: without it, every file that is opened would crash the program
     public nonisolated override init() { super.init() }
 
+    convenience init(_ server: ServerDocument, _ services: Services) {
+        self.init()
+        (self.server, self.services) = (server, services)
+        fileType = Self.typeName
+    }
+
     // Undo is in the document
     public nonisolated override var hasUndoManager: Bool {
         get { false }
@@ -51,13 +61,72 @@ public final class ExplorerDocument: NSDocument {
     private func connected(_ store: Store) -> Store {
         store.notices = notices
         saved = (store.document.revision, store.document.hash)
-        store.listeners.append { [weak self] event in if event == .document { self?.updateChanges() } }
-        store.openDocument = { url, node in
-            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { document, _, error in
-                if let document = document as? ExplorerDocument { document.store.select([node]) } else if let error { NSApp.presentError(error) }
+        store.listeners.append { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .document where server == nil: updateChanges()
+            case .document, .status: showStatus()
+            case .moved: wasMoved()
+            default: break
             }
         }
+        store.openDocument = { url, node in
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { document, _, error in
+                if let document = document as? ExplorerDocument { document.store.go(to: node) } else if let error { NSApp.presentError(error) }
+            }
+        }
+        address = server?.address
         return store
+    }
+
+    // MARK: Servers
+
+    /// Where it was the last time that somebody looked
+    private var address: ServerAddress?
+
+    private func wasMoved() {
+        guard let new = server?.address, let old = address else { return }
+        address = new
+        services.wasMoved(old, to: new)
+        for controller in windowControllers { controller.synchronizeWindowTitleWithDocumentName() }
+        showStatus()
+        showFiles()
+    }
+
+    /// What the window is called
+    var title: String { server.map { ExplorerUI.title(of: $0.address) } ?? displayName }
+
+    /// Below the name of the document in the window
+    private func showStatus() {
+        guard let server else { return }
+        let count = server.unsent
+        let unsent = count == 0 ? "" : count == 1 ? " — 1 change not sent" : " — \(count) changes not sent"
+        let status =
+            switch server.status {
+            case .live: count == 0 ? "" : " — sending…"
+            case .opening: " — connecting…"
+            case .offline: " — offline" + unsent
+            case .failed, .loginNeeded: " — not connected" + unsent
+            }
+        let folder = server.address.withoutTrash.folder.title
+        for controller in windowControllers { controller.window?.subtitle = folder + status }
+    }
+
+    /// Changes that are nowhere else would be gone
+    var losesChanges: Bool { server.map { $0.unsent > 0 && $0.storageProblem != nil } ?? false }
+
+    static func askToLose(_ names: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Close \(names.map { "“\($0)”" }.joined(separator: ", ")) without the last changes?"
+        alert.informativeText = "They were not sent to the server, and they can’t be stored on this computer. They are lost if you close now."
+        alert.addButton(withTitle: "Keep Open")
+        alert.addButton(withTitle: "Close and Lose Changes").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    public override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if server != nil, [#selector(save(_:)), #selector(saveAs(_:))].contains(item.action) { return false }
+        return super.validateUserInterfaceItem(item)
     }
 
     /// Undo can lead back to what is in the file
@@ -110,7 +179,8 @@ public final class ExplorerDocument: NSDocument {
         do {
             store.finishEditing()
             if operation == .saveToOperation {
-                try store.document.data.write(to: url, options: .atomic)
+                // With what the server doesn't have yet
+                try (server?.makeCopy() ?? store.document).data.write(to: url, options: .atomic)
             } else {
                 if operation == .saveOperation, store.document.url != nil { try store.document.save() } else {
                     // The panel has asked about a file that exists already
@@ -131,32 +201,46 @@ public final class ExplorerDocument: NSDocument {
 
     public override func canClose(withDelegate delegate: Any, shouldClose selector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
         store.finishEditing()
+        if losesChanges, !Self.askToLose([title]) {
+            // How AppKit wants to hear it
+            typealias Answer = @convention(c) (AnyObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?) -> Void
+            guard let selector, let method = (delegate as AnyObject).method(for: selector) else { return }
+            return unsafeBitCast(method, to: Answer.self)(delegate as AnyObject, selector, self, false, contextInfo)
+        }
         super.canClose(withDelegate: delegate, shouldClose: selector, contextInfo: contextInfo)
     }
 
     public override func close() {
         super.close()
-        store.document.close()
+        store.close()
+        if let server { (NSDocumentController.shared as? DocumentController)?.close(server) } else { store.document.close() }
     }
 
     /// Nobody has done anything with it
-    var isUnused: Bool { fileURL == nil && store.document.history.isEmpty }
+    var isUnused: Bool { fileURL == nil && server == nil && store.document.history.isEmpty }
 
     // MARK: The window
 
     public override func makeWindowControllers() {
-        addWindowController(WindowController(store))
+        let controller = WindowController(store)
+        addWindowController(controller)
+        // There is no file from which it could be opened again
+        if server != nil { controller.window?.isRestorable = false }
+        showStatus()
         showFiles()
     }
 
     private func showFiles() {
         for case let controller as WindowController in windowControllers {
-            controller.showFiles(of: fileURL) { url in
+            controller.showFiles(of: fileURL, server?.address) { url in
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in if let error { NSApp.presentError(error) } }
             }
         }
     }
 }
+
+/// The name of a document on a server for people
+func title(of address: ServerAddress) -> String { address.withoutTrash.name.replacing(/\.binc$/, with: "") }
 
 /// Knows what a binc document is, also if the program has no `Info.plist`
 @MainActor
@@ -172,7 +256,57 @@ final class DocumentController: NSDocumentController {
         super.beginOpenPanel(panel, forTypes: nil, completionHandler: completionHandler)
     }
 
+    /// Documents on servers whose last changes are being sent
+    private var closing: [ServerAddress: Task<Void, Never>] = [:]
+
+    func close(_ server: ServerDocument) {
+        let address = server.address
+        closing[address] = Task {
+            await server.close()
+            closing[address] = nil
+        }
+    }
+
+    /// Open a document on a server, or show the window that has it. If it doesn't exist, the window says so.
+    @discardableResult
+    func open(_ address: ServerAddress, _ services: Services = .shared, display: Bool = true) async -> ExplorerDocument {
+        func shown() -> ExplorerDocument? {
+            let document = documents.lazy.compactMap { $0 as? ExplorerDocument }.first { $0.server?.address == address }
+            if display { document?.showWindows() }
+            return document
+        }
+        if let document = shown() { return document }
+        await closing[address]?.value
+        let unused = documents.compactMap { $0 as? ExplorerDocument }.filter(\.isUnused)
+        let server = await services.servers.open(address)
+        // Somebody has clicked twice
+        if let document = shown() {
+            server.closeNow()
+            return document
+        }
+        let document = ExplorerDocument(server, services)
+        addDocument(document)
+        document.makeWindowControllers()
+        if display {
+            document.showWindows()
+            for other in unused { other.close() }
+        }
+        services.wasOpened(address)
+        return document
+    }
+
     override func openDocument(withContentsOf url: URL, display: Bool, completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void) {
+        if let address = ServerAddress(url.absoluteString) {
+            Task {
+                if address.isDocument { return completionHandler(await open(address, display: display), false, nil) }
+                // A folder is something to look at in the sidebar
+                Services.shared.add(place: address)
+                if documents.isEmpty { newDocument(nil) }
+                (documents.first { $0 === currentDocument } ?? documents.first)?.windowControllers.forEach { ($0 as? WindowController)?.showSidebar() }
+                completionHandler(nil, false, nil)
+            }
+            return
+        }
         let unused = documents.compactMap { $0 as? ExplorerDocument }.filter(\.isUnused)
         super.openDocument(withContentsOf: url, display: display) { document, wasOpen, error in
             // The empty window from the start isn't needed any more
@@ -188,6 +322,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // The first one that is made is the shared one
         _ = DocumentController()
         NSApp.mainMenu = mainMenu()
+    }
+
+    /// Files, and addresses that others open
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in if let error { NSApp.presentError(error) } }
+        }
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let documents = NSDocumentController.shared.documents.compactMap { $0 as? ExplorerDocument }.filter(\.losesChanges)
+        return documents.isEmpty || ExplorerDocument.askToLose(documents.map(\.title)) ? .terminateNow : .terminateCancel
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        for case let document as ExplorerDocument in NSDocumentController.shared.documents { document.store.finishEditing() }
+        Services.shared.servers.closeNow()
     }
 
     public func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

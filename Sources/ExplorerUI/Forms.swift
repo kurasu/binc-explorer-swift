@@ -61,7 +61,7 @@ private struct Links: View {
         Heading("Links") {
             if store.isEditable { Button("Add Link") { if let new = store.edit({ try node.addPrepared(Kind.bookmark) }) { store.select(new) } } }
         }
-        ForEach(node.children(Kind.bookmark)) { link in
+        StableNodes(store: store, nodes: node.children(Kind.bookmark)) { link in
             HStack {
                 Button(link.title) { store.select(link) }.buttonStyle(.link).lineLimit(1)
                 Spacer()
@@ -78,8 +78,8 @@ private struct OpenButton: View {
     @State private var isAsking = false
 
     var body: some View {
-        if let address, address.opening != .never, !address.isBinc {
-            Button("Open") { if address.opening == .directly { store.openURL(address.url) } else { isAsking = true } }.controlSize(.small)
+        if let address, address.opening != .never {
+            Button("Open") { if address.isBinc { store.openDocument(address.url, 0) } else if address.opening == .directly { store.openURL(address.url) } else { isAsking = true } }.controlSize(.small)
                 .help(address.url.absoluteString)
                 .confirmationDialog("Another program opens it", isPresented: $isAsking) {
                     Button("Open") { store.openURL(address.url) }
@@ -98,7 +98,7 @@ private struct Participants: View {
         Heading("Participants") {
             if store.isEditable { Button("Add Person") { if let new = store.edit({ try node.add(Kind.participant) }) { store.select(new) } } }
         }
-        ForEach(node.children(Kind.participant)) { participant in
+        StableNodes(store: store, nodes: node.children(Kind.participant)) { participant in
             HStack {
                 Button(name(of: participant, store)) { store.select(participant) }.buttonStyle(.link).lineLimit(1)
                 Spacer()
@@ -192,7 +192,7 @@ private struct PersonForm: View {
         Heading("How to reach them") {
             if store.isEditable { Button("Add Contact") { store.edit { _ = try node.addPrepared(Kind.contact) } } }
         }
-        ForEach(node.children(Kind.contact)) { contact in
+        StableNodes(store: store, nodes: node.children(Kind.contact)) { contact in
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Choice(store, contact, "kind", none: "No kind", Self.kinds).controlSize(.small)
                 VStack(spacing: 3) {
@@ -221,8 +221,6 @@ private struct BookmarkForm: View {
                 if let address = Address(text) {
                     if address.opening == .never {
                         Note("Addresses of this kind are never opened, because they could run something or read files.")
-                    } else if address.isBinc {
-                        Note("This is a document on \(address.host ?? "a server"), which this program can't reach.")
                     } else {
                         HStack {
                             OpenButton(store: store, address: address)
