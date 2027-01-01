@@ -67,6 +67,7 @@ public final class ExplorerDocument: NSDocument {
             case .document where server == nil: updateChanges()
             case .document, .status: showStatus()
             case .moved: wasMoved()
+            case .replaced where fileURL != nil: isSaved()
             default: break
             }
         }
@@ -138,6 +139,8 @@ public final class ExplorerDocument: NSDocument {
 
     private func isSaved() {
         saved = (store.document.revision, store.document.hash)
+        // Or the next time, it would say that another program has changed the file
+        if let path = store.document.url?.path { fileModificationDate = try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date }
         updateChangeCount(.changeCleared)
     }
 
@@ -188,8 +191,6 @@ public final class ExplorerDocument: NSDocument {
                 }
                 fileURL = store.document.url
                 fileType = typeName
-                // Or the next time, it would say that another program has changed the file
-                fileModificationDate = try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
                 isSaved()
                 showFiles()
             }

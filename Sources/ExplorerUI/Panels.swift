@@ -15,6 +15,8 @@ final class WindowState {
     var tab = Tab.node
     /// Asks for the name of a version
     var isNaming = false
+    /// Asks which part of the history should go
+    var isRemovingHistory = false
 }
 
 struct InspectorView: View {
@@ -77,6 +79,7 @@ struct NoticesView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setHeight($0) }
         .frame(maxHeight: .infinity, alignment: .top)
+        .sheet(isPresented: $state.isRemovingHistory) { HistoryRemoval(store: store) { state.isRemovingHistory = false } }
         .sheet(isPresented: $state.isNaming) {
             VStack(alignment: .leading) {
                 Text("Name this version").font(.headline)

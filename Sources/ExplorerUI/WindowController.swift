@@ -103,7 +103,7 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
         case .selection:
             if isInColumns { columns.showSelection() } else { tree.showSelection() }
         case .people: if !isInColumns { tree.refresh() }
-        case .status, .moved: break
+        case .status, .moved, .replaced: break
         // Undo in the field would take back what others did. That of the document takes back what was typed.
         case .merged: DispatchQueue.main.async { [weak self] in self?.typing?.removeAllActions() }
         }
@@ -164,6 +164,11 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
     @objc func addSnapshot(_ sender: Any?) {
         store.finishEditing()
         state.isNaming = true
+    }
+
+    @objc func removeHistory(_ sender: Any?) {
+        store.finishEditing()
+        state.isRemovingHistory = true
     }
 
     @objc func showNow(_ sender: Any?) { store.show(nil) }
@@ -266,6 +271,7 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
             item.state = store.document.id == nil ? .off : .on
             return store.isEditable && store.document.id == nil
         case #selector(addSnapshot): return store.isEditable
+        case #selector(removeHistory): return store.canRemoveHistory
         case #selector(showNow): return store.past != nil
         case #selector(findNext): return !(store.found ?? []).isEmpty
         case #selector(showAs): item.state = (item.tag == 1) == isInColumns ? .on : .off

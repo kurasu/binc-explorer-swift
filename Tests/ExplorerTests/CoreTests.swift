@@ -386,6 +386,24 @@ struct EditTests {
         #expect(movedChildren([1, 2, 3, 4], [2, 3, 4, 1]) == [1] && movedChildren([1, 2], [2, 3]) == [])
     }
 
+    @Test func removingHistory() async throws {
+        #expect(try await Compaction.make(d.data, .everything) == nil)
+        let day = 86400.0
+        for index in 0..<4 {
+            try d.transaction("Change \(index)", time: Date(timeIntervalSince1970: Double(index) * day)) { d.root.name = "Name \(index)" }
+            if index.isMultiple(of: 2) { try d.addSnapshot("Version \(index)", time: Date(timeIntervalSince1970: Double(index) * day)) }
+        }
+        let all = try #require(await Compaction.make(d.data, .everything))
+        #expect(all.removed == 6 && all.kept == 0 && all.versions == ["Version 0", "Version 2"] && all.document.root.name == "Name 3")
+        let second = try #require(d.history.last { $0.kind == .snapshot })
+        let some = try #require(await Compaction.make(d.data, .revision(second.start)))
+        #expect(some.removed == 4 && some.kept == 2 && some.versions == ["Version 0"] && some.document.history.contains { $0.message == "Version 2" })
+        #expect(try await Compaction.make(d.data, .revision(0)) == nil)
+        #expect(try await Compaction.make(d.data, .time(Date(timeIntervalSince1970: 1.5 * day)))?.removed == 3)
+        #expect(try await Compaction.make(some.document.data, .everything)?.removed == 2)
+        #expect(try await Compaction.make(all.document.data, .everything) == nil)
+    }
+
     @MainActor @Test func searching() async throws {
         let d = BincDocument()
         let milk = try d.root.add("item", name: "Fresh Milk", attributes: ["amount": 25, "shop": "Bäcker"], tags: ["urgent"])

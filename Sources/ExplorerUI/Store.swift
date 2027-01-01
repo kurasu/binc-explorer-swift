@@ -9,7 +9,7 @@ import Observation
 @MainActor @Observable
 public final class Store {
     /// The document as it is now
-    @ObservationIgnored public let document: BincDocument
+    @ObservationIgnored public private(set) var document: BincDocument
     /// The connection, if the document is on a server
     @ObservationIgnored public let server: ServerDocument?
     @ObservationIgnored let services: Services
@@ -48,7 +48,7 @@ public final class Store {
     /// Shows a node of another document
     @ObservationIgnored public var openDocument: (URL, Int) -> Void = { _, _ in }
     /// What isn't made with SwiftUI has to be told
-    enum Event { case document, selection, found, people, status, moved, merged }
+    enum Event { case document, selection, found, people, status, moved, merged, replaced }
     @ObservationIgnored var listeners: [(Event) -> Void] = []
     private func tell(_ event: Event) { for listener in listeners { listener(event) } }
 
@@ -294,6 +294,38 @@ public final class Store {
     public func addSnapshot(_ message: String) {
         finishEditing()
         attempt { try document.addSnapshot(message.trimmingCharacters(in: .whitespacesAndNewlines), author: author) }
+    }
+
+    /// Only for files. A server does this by itself.
+    public var canRemoveHistory: Bool { server == nil && isEditable && !history.isEmpty }
+
+    /// Go on with a document that has less history, and replace the file with it. **Nobody can undo this, so ask first.**
+    public func use(_ compaction: Compaction) throws {
+        finishEditing()
+        if past != nil { show(nil) }
+        guard server == nil, compaction.revision == document.revision else { throw "The document has changed in the meantime. Try again." as TypingError }
+        guard let url = document.url else { return replace(with: compaction.document) }
+        // This finds out whether another program has changed the file, and the file is the same as the document then
+        try document.save()
+        document.close()
+        do {
+            try compaction.document.save(to: url, overwriting: true)
+            replace(with: compaction.document)
+        } catch {
+            // The file is still as it was
+            if let same = try? BincDocument.open(url) { replace(with: same) }
+            throw error
+        }
+    }
+
+    /// The nodes have the same ids in the other one
+    private func replace(with new: BincDocument) {
+        document.onChange = nil
+        document = new
+        new.onChange = { [weak self] in self?.hasChanged() }
+        sources = [:]
+        tell(.replaced)
+        hasChanged()
     }
 
     public enum Comparison: CaseIterable { case change, lastVersion, now }

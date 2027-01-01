@@ -24,6 +24,8 @@ makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer som
 - Comments: threads, answer, resolve, edit, remove. What was typed but not sent stays with its node.
 - History: all changes or only named versions, every earlier state, what a change did, and the differences to the last version and to now
 - Undo and redo, also of what was done before the file was opened
+- Remove the old history of a file: all of it, what is before a version, or what is older than a month or a year. The dialog says first how
+  many changes and which versions go. On a server, only the server does this.
 - Search in names, types, tags and values
 - Import XML
 - Forms for `binc.task`, `binc.person`, `binc.participant`, `binc.event`, `binc.event.change`, `binc.bookmark` and `binc.folder`, next to the list
@@ -64,7 +66,6 @@ The menus show most of them. These work while the nodes have the cursor:
 - Logging in with a code on another device
 - The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
   `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
-- Removing old history (compaction). The library doesn't have it.
 - An event can't be split into "this one and all that follow", and there is no dialog for unusual rules, which are typed.
 - Tables show the first rows and columns of an array, and can't be edited.
 - A symbol for the program

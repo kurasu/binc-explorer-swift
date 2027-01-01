@@ -9,12 +9,12 @@ and the shared types (`binc.*`) in `../binc-rs/docs/conventions`.
 
 - `Event.swift`, `Rule.swift` — when events take place, as in `binc-conventions` in Rust. **Set a start only with `Event.Move`,** which moves the changes, the weekdays and the end of the rule along.
 - `Conventions.swift` — tasks, people and names of nodes. `Address.swift`: **ask it before anything opens an address from a document.**
-- `ValueType.swift`, `TimeText.swift` — typed text to values. `Words.swift` — values and changes in words. `Merge.swift` — what somebody types, with what others do to the same text. `Comparison.swift`, `Search.swift`, `Arrays.swift`, `Tree.swift` (moving, XML).
+- `ValueType.swift`, `TimeText.swift` — typed text to values. `Words.swift` — values and changes in words. `Merge.swift` — what somebody types, with what others do to the same text. `Compaction.swift` — removing old history. `Comparison.swift`, `Search.swift`, `Arrays.swift`, `Tree.swift` (moving, XML).
 
 `ExplorerUI`:
 
 - `Store.swift` — the document of a window, what is shown (`shown`, which can be an earlier state) and the selection. **Every edit goes through `edit`** (or `tryEdit`, for fields that show the error), because setters of the library
-  stop the program if something isn't possible. Anything that needs the document as people see it calls `finishEditing` first, which takes over what is still in a text field.
+  stop the program if something isn't possible. `document` can be another one after old history was removed, so don't keep it. Anything that needs the document as people see it calls `finishEditing` first, which takes over what is still in a text field.
 - `ExplorerDocument.swift` — `NSDocument`, the list of documents and the start. AppKit opens files on other threads: **what it calls for that has to be `nonisolated`,** or Swift stops the program. The test `program` finds this.
 - `WindowController.swift` — the window with all commands, `Menus.swift` the menus. A key that means something in a text field, such as ⌘⌫, must not be in a menu; `Store.handle` has those.
 - `TreeController.swift`, `ColumnsController.swift` — with AppKit, because SwiftUI is too slow for large trees. They are told about changes through `listeners`.

@@ -330,6 +330,57 @@ struct WindowTests {
         #expect(throws: (any Error).self) { try open() }
     }
 
+    @Test func removingHistory() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "explorer-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Garden.binc")
+        let first = try Self.small()
+        try first.nodes(name: "Birch").first!.remove()
+        try first.save(to: url)
+        first.close()
+        let document = try ExplorerDocument(contentsOf: url, ofType: ExplorerDocument.typeName)
+        let shown = Shown(document.store)
+        let store = shown.store
+        store.addSnapshot("Before winter")
+        store.edit { store.document.root.name = "Park" }
+        store.select(try #require(store.document.nodes(name: "Tulip").first))
+        #expect(document.isDocumentEdited && shown.controller.validateMenuItem(NodeMenu.item("", #selector(WindowController.removeHistory))))
+        shown.controller.removeHistory(nil)
+        await shown.settle(700)
+        let sheet = try #require(shown.window.attachedSheet)
+        await Self.picture(of: sheet, "remove history")
+        shown.controller.state.isRemovingHistory = false
+        await shown.settle(500)
+
+        let result = try #require(await Compaction.make(store.document.data, .everything))
+        #expect(result.removed == 4 && HistoryRemoval.describe(result).hasPrefix("All 4 changes and versions are removed from the history. This version goes as well: “Before winter”. The file has "))
+        try store.use(result)
+        await shown.settle()
+        #expect(!document.isDocumentEdited && !store.canUndo && store.document.url?.lastPathComponent == "Garden.binc" && store.selected.name == "Tulip")
+        #expect(shown.tree.titles == ["Park", "Trees", "Apple", "Flowers", "Tulip"])
+        let data = try Data(contentsOf: url)
+        #expect(data == store.document.data && data.range(of: Data("Birch".utf8)) == nil)
+        // It is still locked, and can be edited and saved
+        #expect { try BincDocument.open(url) } throws: { if case BincError.inUse = $0 { true } else { false } }
+        store.edit { store.selected.name = "Rose" }
+        #expect(document.isDocumentEdited && shown.tree.titles.last == "Rose" && store.canUndo)
+        try store.document.save()
+        #expect(throws: TypingError.self) { try store.use(result) }
+
+        // If the file can't be written, then nothing happens
+        let again = try #require(await Compaction.make(store.document.data, .everything))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        #expect(throws: (any Error).self) { try store.use(again) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(try BincDocument.openReadOnly(url).root.subtree.last?.name == "Rose" && store.canUndo)
+        store.edit { store.document.root.name = "Garden" }
+        try store.document.save()
+        #expect(try BincDocument.openReadOnly(url).root.name == "Garden")
+        shown.window.close()
+        document.close()
+    }
+
     /// As the program does it, with its menu and the list of documents
     @Test func program() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "explorer-\(UUID())")

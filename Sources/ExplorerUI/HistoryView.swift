@@ -121,3 +121,93 @@ private struct DifferenceRow: View {
         }
     }
 }
+
+/// Asks which part of the history should go, and says what that is
+struct HistoryRemoval: View {
+    let store: Store
+    let close: () -> Void
+    @State private var choice = Choice.everything
+    @State private var version: Int?
+    @State private var found: Found?
+    @State private var error: String?
+
+    private enum Choice { case everything, year, month, version }
+    private enum Found { case nothing, some(Compaction) }
+
+    private var versions: [BincDocument.Change] { store.history.filter { $0.kind == .snapshot }.reversed() }
+
+    private var limit: Compaction.Limit {
+        // The same one during the whole day, or it would be looked for again and again
+        let today = Calendar.current.startOfDay(for: .now)
+        return switch choice {
+        case .everything: .everything
+        case .year: .time(Calendar.current.date(byAdding: .year, value: -1, to: today)!)
+        case .month: .time(Calendar.current.date(byAdding: .month, value: -1, to: today)!)
+        case .version: .revision(version ?? 0)
+        }
+    }
+
+    var body: some View {
+        let versions = versions
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Remove old history").font(.headline)
+            Picker("Remove", selection: $choice) {
+                Text("All of it").tag(Choice.everything)
+                Text("What is older than a year").tag(Choice.year)
+                Text("What is older than a month").tag(Choice.month)
+                if !versions.isEmpty { Text("What is before a version").tag(Choice.version) }
+            }
+            if choice == .version {
+                Picker("Version", selection: $version) { ForEach(versions, id: \.start) { Text(store.document.describe($0)).tag(Optional($0.start)) } }
+            }
+            Group {
+                if let error { Note(error, isWarning: true) } else {
+                    switch found {
+                    case nil: ProgressView().controlSize(.small)
+                    case .nothing?: Text("There is nothing to remove.")
+                    case .some(let result)?: Text(Self.describe(result)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }.frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+            Label {
+                Text("Nobody can undo this. The states before can’t be shown any more, and what was removed from the document by then is gone for good. The document stays as it is now\(store.document.url == nil ? "" : ", and is saved").")
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
+                Button("Remove", role: .destructive, action: remove).disabled(compaction == nil)
+            }
+        }
+        .padding().frame(width: 440)
+        .onAppear { version = versions.first?.start }
+        .task(id: limit) {
+            (found, error) = (nil, nil)
+            do {
+                let result = try await Compaction.make(store.document.data, limit)
+                if !Task.isCancelled { found = result.map(Found.some) ?? .nothing }
+            } catch { if !Task.isCancelled { self.error = store.text(of: error) } }
+        }
+    }
+
+    private var compaction: Compaction? { if case .some(let result)? = found { result } else { nil } }
+
+    static func describe(_ result: Compaction) -> String {
+        let all = result.removed + result.kept
+        var text = result.kept == 0 ? "All \(all.formatted()) changes and versions are removed from the history."
+            : "\(result.removed.formatted()) of \(all.formatted()) changes and versions are removed from the history."
+        if !result.versions.isEmpty {
+            let more = result.versions.count - 5
+            text += " \(result.versions.count == 1 ? "This version goes" : "These versions go") as well: "
+                + result.versions.suffix(5).reversed().map { "“\($0)”" }.joined(separator: ", ") + (more > 0 ? ", and \(more) more." : ".")
+        }
+        func size(_ count: Int) -> String { count.formatted(.byteCount(style: .file)) }
+        return text + " The file has \(size(result.oldSize)) now, and \(size(result.newSize)) then."
+    }
+
+    private func remove() {
+        guard let compaction else { return }
+        close()
+        store.attempt { try store.use(compaction) }
+    }
+}
