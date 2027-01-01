@@ -152,13 +152,13 @@ private struct AttributeRow: View {
                 }
             }.controlSize(.small)
         case .array(let array):
-            Text(store.shown.describe(value, unit: attribute.unit)).textSelection(.enabled)
+            Text(store.shown.describe(attribute)).textSelection(.enabled)
             if array.isPicture {
                 Picture(value: value, largest: 200)
                 Button("Numbers…") { isShowingNumbers = true }.controlSize(.small)
-                    .sheet(isPresented: $isShowingNumbers) { ArraySheet(store: store, node: node, name: attribute.name, array: array) { isShowingNumbers = false } }
+                    .sheet(isPresented: $isShowingNumbers) { ArraySheet(store: store, node: node, name: attribute.name, array: array, digits: attribute.digits) { isShowingNumbers = false } }
             } else {
-                ArrayView(store: store, node: node, name: attribute.name, array: array)
+                ArrayView(store: store, node: node, name: attribute.name, array: array, digits: attribute.digits)
             }
         case .text(let text):
             if let name = attribute.name { TextValueField(store: store, node: node, name: name, isLong: true, keepsEmpty: true) }
@@ -172,7 +172,9 @@ private struct AttributeRow: View {
                 if type == .string, let name = attribute.name {
                     TextValueField(store: store, node: node, name: name, isLong: isLong, keepsEmpty: true)
                 } else {
-                    CommitField(store: store, text: value.description, isLong: isLong) { text, _ in try trySet(type.read(text)) }.help(type.title)
+                    CommitField(store: store, text: value.shown(digits: attribute.digits), isLong: isLong) { text, _ in
+                        try trySet(type.read(text, digits: attribute.digits))
+                    }.help(attribute.digits > 0 ? "\(ValueType.decimal.title), with \(attribute.digits) digits behind the point" : type.title)
                 }
                 if type.isNumber, let name = attribute.name {
                     CommitField(store: store, text: attribute.unit ?? "", prompt: "Unit") { unit, _ in
@@ -243,13 +245,15 @@ private struct NewValue: View {
         }.padding().frame(width: 320)
     }
 
+    private var digits: Int { type == .decimal ? ValueType.digits(for: text) : 0 }
+
     private func add() {
         if type == .image || type == .binary {
             guard let url = chooseFile(message: "Choose the file for \(name).") else { return }
             store.setFile(url, of: node, name, isImage: type == .image)
             return close()
         }
-        do { add(type == .bool ? .bool(isOn) : try type.read(text)) } catch { self.error = store.text(of: error) }
+        do { add(type == .bool ? .bool(isOn) : try type.read(text, digits: digits)) } catch { self.error = store.text(of: error) }
     }
 
     private func add(_ value: Value) {
@@ -257,7 +261,10 @@ private struct NewValue: View {
         do {
             if name.isEmpty { throw "Write a name first" as TypingError }
             if node[name] != nil { throw "There is a value with this name already" as TypingError }
-            try store.tryEdit { try node.set(name, to: value, unit: type.isNumber && !unit.isEmpty ? unit : nil) }
+            try store.tryEdit {
+                try node.set(name, to: value)
+                if type.isNumber, !unit.isEmpty || digits > 0 { try node.setUnit(of: name, to: unit, digits: digits) }
+            }
             close()
         } catch { self.error = store.text(of: error) }
     }

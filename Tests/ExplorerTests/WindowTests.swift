@@ -187,6 +187,17 @@ struct WindowTests {
         #expect(apple["height"] == Value.double(5.25) && apple.unit(of: "height") == "m")
         try await shown.type("cm", into: "m")
         #expect(apple["height"] == Value.double(5.25) && apple.unit(of: "height") == "cm")
+        // An exact number keeps its point
+        try apple.set("price", to: Decimal(string: "19.99")!, unit: "EUR")
+        await shown.settle()
+        try await shown.type("20", into: "19.99")
+        #expect(apple["price"] == Value.int64(2000) && apple.unit(of: "price") == "EUR" && apple.digits(of: "price") == 2)
+        let exact = store.document.hash
+        try await shown.type("19.999", into: "20.00")
+        #expect(store.document.hash == exact)
+        await shown.picture("exact number")
+        try await shown.type("20.50", into: "19.999")
+        #expect(apple["price"] as Decimal? == Decimal(string: "20.5"))
         // What isn't possible stays in the field, and changes nothing
         let hash = store.document.hash
         try await shown.type("high", into: "5.25")

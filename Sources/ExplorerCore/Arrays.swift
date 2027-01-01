@@ -8,12 +8,15 @@ public struct ArrayTable {
     /// One index for each dimension before the last two
     public let layer: [Int]
     public let rows, columns: Int
+    /// How many digits of whole numbers are behind the point
+    public let digits: Int
 
     /// A layer that isn't there any more becomes the last one
-    public init(_ array: NDArray, layer: [Int] = []) {
+    public init(_ array: NDArray, layer: [Int] = [], digits: Int = 0) {
         let shape = array.shape
         let others = shape.dropLast(2)
         self.array = array
+        self.digits = digits
         self.layer = others.enumerated().map { index, size in max(0, min(layer.indices.contains(index) ? layer[index] : 0, size - 1)) }
         let isEmpty = others.contains(0)
         rows = isEmpty ? 0 : shape[max(0, shape.count - 2)]
@@ -36,9 +39,12 @@ public struct ArrayTable {
 
     public func element(_ row: Int, _ column: Int) -> Value? { elements(rows: row..<row + 1, columns: column..<column + 1).first?.first }
 
+    /// An element with all its digits
+    public func text(_ element: Value) -> String { element.shown(digits: digits) }
+
     /// An element as it is shown in the table. Long fractions are rounded, and never cut, because that could hide the exponent.
     public func short(_ element: Value) -> String {
-        let text = element.description
+        let text = self.text(element)
         return switch element {
         case .float(let value) where text.count > 12: String(format: "%.6g", value)
         case .double(let value) where text.count > 12: String(format: "%.6g", value)
@@ -66,7 +72,7 @@ public struct ArrayTable {
         func make(_ element: some NDArrayContent) throws -> NDArray {
             do { return try NDArray([element], of: array.elementType) } catch { throw "“\(text)” is too large for \(array.elementType)" as TypingError }
         }
-        let one: NDArray = switch try type.read(text) {
+        let one: NDArray = switch try type.read(text, digits: digits) {
         case .bool(let value): try make(value)
         case .uint8(let value): try make(value)
         case .uint16(let value): try make(value)

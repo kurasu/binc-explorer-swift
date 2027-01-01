@@ -170,7 +170,7 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
     /// The first values in one line
     private func summary(of node: Node) -> String {
         node.attributes.prefix(6).map { attribute in
-            let text = store.shown.describe(attribute.value, unit: attribute.unit)
+            let text = store.shown.describe(attribute)
             return "\(attribute.name ?? "\(attribute.id)"): \(text.count > 60 ? text.prefix(60) + "…" : text)"
         }.joined(separator: "   ")
     }

@@ -38,7 +38,7 @@ public struct Query: Equatable, Sendable {
             switch attribute.value {
             case .string(let text): texts.append(text)
             case .bool, .data, .image, .array: break
-            default: texts.append(attribute.value.description)
+            default: texts.append(attribute.value.shown(digits: attribute.digits))
             }
         }
         return matches(texts + (comments[node.id] ?? []))

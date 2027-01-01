@@ -17,7 +17,7 @@ makes `build/Binc Explorer.app`. Its symbol is drawn by `make-icon.swift`. Witho
 - Damaged files, as far as they can be read. Files that are in use or can't be changed open for reading.
 - The nodes as a tree, or in columns. Add, rename, remove and move them, also several, by dragging or with keys
 - Type, name and tags
-- Values of all types: text, numbers with units, times, references, pictures, binary data, arrays. Formatted text can be changed, and keeps
+- Values of all types: text, numbers with units, exact numbers such as money, times, references, pictures, binary data, arrays. Formatted text can be changed, and keeps
   its formats, which can't be changed here.
 - Arrays as tables, in the inspector or larger in a sheet, and as pictures if they look like one. Type to change an element, and use the
   arrows, Return, Tab and Space. Rows and columns can be added and removed up to 20 million elements. Only what is visible is read, so an

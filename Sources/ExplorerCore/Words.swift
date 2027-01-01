@@ -19,9 +19,11 @@ extension BincDocument {
         return shown.isEmpty ? target : "\(shown) (\(target))"
     }
 
-    /// A value in one line, with its unit
-    public func describe(_ value: Value, unit: String? = nil) -> String {
-        let text = if case .reference(let reference) = value { describe(reference) } else { String(value.description.prefix(500)) }
+    /// The value of an attribute in one line, with its unit
+    public func describe(_ attribute: Node.Attribute) -> String { describe(attribute.value, unit: attribute.unit, digits: attribute.digits) }
+
+    public func describe(_ value: Value, unit: String? = nil, digits: Int = 0) -> String {
+        let text = if case .reference(let reference) = value { describe(reference) } else { String(value.shown(digits: digits).prefix(500)) }
         let line = text.replacing(/\s*\n\s*/, with: " ")
         return if let unit, value.canHaveUnit { "\(line) \(Unit.shown(unit))" } else { line }
     }
@@ -47,9 +49,11 @@ extension BincDocument {
         case .setAttribute(let id, let name): return "Set \(attribute(name)) of \(describe(node: id))"
         case .changePart(let id, let name): return "Changed a part of \(attribute(name)) of \(describe(node: id))"
         case .removeAttribute(let id, let name): return "Removed \(attribute(name)) from \(describe(node: id))"
-        case .setUnit(let id, let name, let unit):
+        case .setUnit(let id, let name, let unit, let digits):
             let of = "the unit of \(attribute(name)) of \(describe(node: id))"
-            return unit.map { "Set \(of) to \(Unit.shown($0))" } ?? "Removed \(of)"
+            let places = digits > 0 ? "\(digits) digit\(digits == 1 ? "" : "s") behind the point" : nil
+            guard let unit else { return places.map { "Set \($0) of \(attribute(name)) of \(describe(node: id))" } ?? "Removed \(of)" }
+            return "Set \(of) to \(Unit.shown(unit))" + (places.map { ", with \($0)" } ?? "")
         case .addTag(let id, let tag): return "Tagged \(describe(node: id)) as \(tag ?? "something without a name")"
         case .removeTag(let id, let tag): return "Removed the tag \(tag ?? "without a name") from \(describe(node: id))"
         case .addComment(let id, let text, let isAnswer):

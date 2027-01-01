@@ -103,7 +103,9 @@ extension Node {
     func copy(to parent: Node, at index: Int? = nil) throws -> Node {
         let new = try parent.add(type, name: name, at: index)
         for attribute in attributes {
-            if let name = attribute.name { try new.set(name, to: attribute.value, unit: attribute.unit) } else { new[id: attribute.id] = attribute.value }
+            guard let name = attribute.name else { new[id: attribute.id] = attribute.value; continue }
+            try new.set(name, to: attribute.value)
+            if attribute.unit != nil || attribute.digits > 0 { try new.setUnit(of: name, to: attribute.unit, digits: attribute.digits) }
         }
         new.tags = tags
         return new

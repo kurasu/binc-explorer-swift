@@ -48,9 +48,9 @@ public func differences(from old: BincDocument, to new: BincDocument) -> [Differ
         let (a, b) = (earlier.attributes, node.attributes)
         if a != b {
             let (first, second) = (Dictionary(uniqueKeysWithValues: a.map { ($0.id, $0) }), Dictionary(uniqueKeysWithValues: b.map { ($0.id, $0) }))
-            for id in Set(first.keys).union(second.keys).sorted() where first[id]?.value != second[id]?.value || first[id]?.unit != second[id]?.unit {
+            for id in Set(first.keys).union(second.keys).sorted() where first[id]?.value != second[id]?.value || first[id]?.unit != second[id]?.unit || first[id]?.digits != second[id]?.digits {
                 let name = second[id]?.name ?? first[id]?.name ?? "attribute \(id)"
-                let texts = (first[id].map { old.describe($0.value, unit: $0.unit) }, second[id].map { new.describe($0.value, unit: $0.unit) })
+                let texts = (first[id].map { old.describe($0) }, second[id].map { new.describe($0) })
                 // Arrays and images are described by their size
                 let isSame = texts.0 == texts.1
                 add(node.id, .changed, "\(title), \(name)", isSame ? nil : texts.0, isSame ? "other contents" : texts.1)

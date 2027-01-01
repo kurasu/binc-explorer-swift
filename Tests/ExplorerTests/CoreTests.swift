@@ -331,6 +331,36 @@ struct EditTests {
         ] { #expect(throws: TypingError.self, "\(text)") { try type.read(text) } }
     }
 
+    @Test func exactNumbers() throws {
+        for (text, digits, value) in [("20", 2, 2000), ("19.99", 2, 1999), (" -0.5 ", 2, -50), ("0", 1, 0), ("-3", 3, -3000), ("007.5", 1, 75)] as [(String, Int, Int64)] {
+            #expect(try ValueType.i64.read(text, digits: digits) == .int64(value))
+        }
+        for text in ["19.999", "", ".5", "5.", "1.2.3", "--1", "+1", "1e2", "٣", "92233720368547758.08"] {
+            #expect(throws: TypingError.self, "\(text)") { try ValueType.i64.read(text, digits: 2) }
+        }
+        #expect(throws: TypingError.self) { try ValueType.u8.read("3", digits: 2) }
+        #expect(ValueType.digits(for: "20") == 2 && ValueType.digits(for: "1.2345 ") == 4)
+        for (value, digits, shown) in [(Value.int64(1999), 2, "19.99"), (.int8(-5), 2, "-0.05"), (.uint8(0), 1, "0.0"), (.int64(5), 0, "5"), (.double(1.5), 2, "1.5")] {
+            #expect(value.shown(digits: digits) == shown)
+        }
+        let node = try d.root.add("item", name: "Rug")
+        try node.set("price", to: Decimal(string: "19.99")!, unit: "EUR")
+        #expect(d.describe(node.attributes[0]) == "19.99 EUR" && Query("19.99").matches(node))
+        #expect(d.describe(try #require(d.history.last)) == "Set price of “Rug”, and 1 more")
+        try node.setKeepingUnit("price", to: ValueType.i64.read("20", digits: node.digits(of: "price")))
+        let copy = try node.copy(to: d.root)
+        #expect(copy["price"] as Decimal? == 20 && copy.unit(of: "price") == "EUR" && copy.digits(of: "price") == 2)
+        node["list"] = try NDArray([1999, 50], of: .int32)
+        try node.setUnit(of: "list", to: "EUR", digits: 2)
+        let table = ArrayTable(try #require(node["list"]), digits: node.digits(of: "list"))
+        try table.set(1, 0, to: "7.5", in: node, "list")
+        let new = ArrayTable(try #require(node["list"]), digits: 2)
+        #expect(new.elements(rows: 0..<2, columns: 0..<1).map { $0.map(new.text) } == [["19.99"], ["7.50"]])
+        #expect(node.unit(of: "list") == "EUR" && node.digits(of: "list") == 2)
+        try node.setUnit(of: "price", to: nil, digits: 0)
+        #expect(d.describe(try #require(d.history.last)) == "Removed the unit of price of “Rug”")
+    }
+
     @Test func unitsAndTexts() throws {
         let node = try d.root.add(name: "A")
         try node.set("weight", to: 80, unit: "kg")

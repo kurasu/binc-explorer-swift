@@ -21,12 +21,13 @@ struct ArrayView: View {
     /// `nil` if the attribute has no name, so that it can't be changed
     let name: String?
     let array: NDArray
+    var digits = 0
     var isLarge = false
     @State private var state = ArrayState()
     @State private var isOpen = false
 
     var body: some View {
-        let table = ArrayTable(array, layer: state.layer)
+        let table = ArrayTable(array, layer: state.layer, digits: digits)
         VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(table.layer.enumerated()), id: \.offset) { axis, index in
                 let size = array.shape[axis]
@@ -55,14 +56,15 @@ struct ArrayView: View {
                     .clipShape(.rect(cornerRadius: 4)).overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.quaternary) }
             }
             if let error = state.error { Note(error, isWarning: true) } else if let cell = state.selected, let element = table.element(cell.row, cell.column) {
-                Note(table.isList ? "\(cell.row): \(element)" : "Row \(cell.row), column \(cell.column): \(element)")
+                let text = table.text(element)
+                Note(table.isList ? "\(cell.row): \(text)" : "Row \(cell.row), column \(cell.column): \(text)")
             }
             HStack {
                 if let name, store.isEditable { ChangeMenu(store: store, node: node, name: name, table: table, state: state) }
                 if !isLarge { Button("Larger…") { store.finishEditing(); isOpen = true } }
             }.controlSize(.small)
         }
-        .sheet(isPresented: $isOpen) { ArraySheet(store: store, node: node, name: name, array: array) { isOpen = false } }
+        .sheet(isPresented: $isOpen) { ArraySheet(store: store, node: node, name: name, array: array, digits: digits) { isOpen = false } }
     }
 
     private var editing: ((ArrayTable, ArrayState.Cell, String) throws -> Void)? {
@@ -87,12 +89,13 @@ struct ArraySheet: View {
     let node: Node
     let name: String?
     let array: NDArray
+    var digits = 0
     let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(name ?? "Array"), \(array.description)").font(.headline)
-            ArrayView(store: store, node: node, name: name, array: array, isLarge: true).frame(maxHeight: .infinity, alignment: .top)
+            ArrayView(store: store, node: node, name: name, array: array, digits: digits, isLarge: true).frame(maxHeight: .infinity, alignment: .top)
             HStack {
                 Spacer()
                 // Return and Escape are for the cells
@@ -218,7 +221,7 @@ final class ArrayGrid: NSView, NSTextFieldDelegate {
         scroll(to: top, left)
     }
 
-    private func text(of cell: ArrayState.Cell) -> String { table.element(cell.row, cell.column)?.description ?? "" }
+    private func text(of cell: ArrayState.Cell) -> String { table.element(cell.row, cell.column).map(table.text) ?? "" }
 
     // MARK: Places
 
