@@ -255,6 +255,14 @@ struct WindowTests {
         store.select(lunch)
         await shown.settle()
         await shown.picture("event rule")
+
+        // What the pencil next to a time does
+        let time = Array(try #require(Event(lunch)).times().prefix(4))[3]
+        store.split(try #require(Event(lunch)), at: time)
+        await shown.settle()
+        let (old, new) = (try #require(Event(lunch)), store.selected)
+        #expect(new != lunch && new.name == "Team lunch" && new.index == lunch.index + 1 && new["start"] == time.of && Array(old.times()).count == 3)
+        await shown.picture("event split")
         #expect(store.message == nil)
     }
 
@@ -328,6 +336,19 @@ struct WindowTests {
         #expect(counts.accessibilityValue() as? String == "Row 199, column 3: 19903" && counts.top > 180)
         try await press("", .pageUp, counts)
         #expect(counts.top < 199)
+
+        // With the wheel, until the end
+        func scroll(_ grid: ArrayGrid, x: Int32 = 0, y: Int32) throws {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+            grid.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        }
+        counts.select(.init(row: 0, column: 0))
+        for _ in 0..<4 { try scroll(counts, y: -9) }
+        #expect(counts.top == 2 && counts.left == 0)
+        try scroll(counts, x: -500, y: 0)
+        #expect(counts.top == 2 && counts.left > 3)
+        try scroll(counts, y: 5000)
+        #expect(counts.top == 0)
 
         // More rows than a window could ever have points
         let huge = try grid(.double)

@@ -403,11 +403,11 @@ private struct Times: View {
                     if store.isEditable {
                         if event.repetition == .rule, time.of != event.node.time("start", .planned) {
                             Menu("Change", systemImage: "pencil") {
-                                Button("Change Only This Time") { change(time) }
-                                Button("Change This and All That Follow") { split(at: time) }
+                                Button("Change Only This Time") { store.change(time, of: event) }
+                                Button("Change This and All That Follow") { store.split(event, at: time) }
                             }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Change this time, or all from here on")
                         } else {
-                            Button("Change only this time", systemImage: "pencil") { change(time) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Change only this time")
+                            Button("Change only this time", systemImage: "pencil") { store.change(time, of: event) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Change only this time")
                         }
                         RemoveButton("Cancel only this time") { store.edit { try event.change(for: time).set("status", to: "cancelled") } }
                     }
@@ -429,14 +429,14 @@ private struct Times: View {
     }
 }
 
-extension Times {
-    private func change(_ time: Event.Occurrence) { if let change = store.edit({ try event.change(for: time) }) { store.select(change) } }
+extension Store {
+    func change(_ time: ExplorerCore.Event.Occurrence, of event: ExplorerCore.Event) { if let change = edit({ try event.change(for: time) }) { select(change) } }
 
     /// The new event is the one to change then
-    private func split(at time: Event.Occurrence) {
-        store.finishEditing()
-        guard let event = Event(event.node) else { return }
-        if let new = store.edit({ try Event.Split(event, at: time).apply() }) { store.select(new) }
+    func split(_ event: ExplorerCore.Event, at time: ExplorerCore.Event.Occurrence) {
+        finishEditing()
+        guard let event = ExplorerCore.Event(event.node) else { return }
+        if let new = edit({ try ExplorerCore.Event.Split(event, at: time).apply() }) { select(new) }
     }
 }
 
