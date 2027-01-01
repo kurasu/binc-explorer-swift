@@ -167,7 +167,9 @@ public final class ExplorerDocument: NSDocument {
             document = try BincDocument.openReadOnly(url, allowingDamage: true)
             notices.append("You may not change this file, so the document can only be read here.")
         }
-        if let problem = document.problem {
+        if let problem = document.problem, problem.isNewer {
+            notices.append("This file isn’t damaged, but it can’t be shown completely: \(problem).")
+        } else if let problem = document.problem {
             notices.append("The file is damaged. This is everything before the damage: \(problem)")
         } else if !document.isComplete {
             notices.append("A newer program has edited this document. Something may be missing here, so it can only be read.")

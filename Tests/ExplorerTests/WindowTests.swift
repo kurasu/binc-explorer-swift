@@ -496,6 +496,17 @@ struct WindowTests {
         try Data(contentsOf: url).dropLast(3).write(to: url)
         let torn = try open()
         #expect(torn.store.notices.count == 1 && torn.store.document.root.name == "Garden")
+
+        // Something that can't be read is only damage if no newer program can have written it: the name of a node that an unknown edit may have added
+        let name: [UInt8] = [~6, 3, 5, 1, 0x61]
+        for (edits, isDamaged) in [(name, true), ([~50, 0] + name, false)] {
+            let url = folder.appending(path: "Other.binc")
+            try Data(Array("binc".utf8) + [0, 0, 0, 1] + edits).write(to: url)
+            let other = try ExplorerDocument(contentsOf: url, ofType: ExplorerDocument.typeName)
+            #expect(other.store.notices.count == 1 && other.store.notices[0].hasPrefix("The file is damaged") == isDamaged && !other.store.isEditable)
+            #expect(other.store.notices[0].contains("newer version") == !isDamaged)
+            other.close()
+        }
         torn.close()
         try Data("something else".utf8).write(to: url)
         #expect(throws: (any Error).self) { try open() }
