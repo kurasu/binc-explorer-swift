@@ -215,21 +215,33 @@ struct EventTests {
         node.tags = ["important"]
         for (name, value) in [("uid", "a"), ("location", "Room 1"), ("com.example.color", "red")] { node[name] = value }
         try node.set("com.example.cost", to: 5, unit: "EUR")
-        try node.add(Kind.participant, name: "Tom", attributes: ["reply": "accepted"])
+        try node.add(Kind.participant, name: "Tom", attributes: ["reply": "accepted", "uid": "tom"]).add("com.example.note", name: "vegetarian")
         try node.add(Kind.task, name: "Print the plan", attributes: ["uid": "b"])
         let wrong = try node.add(Kind.eventChange, attributes: ["of": Time.day(2027, 3, 29)])
         let new = try Event.Split(Event(node)!, at: Array(Event(node)!.times().prefix(4))[3]).apply()
         #expect(node["repeat"] == "FREQ=DAILY;UNTIL=20270324T100000" && new["repeat"] == "FREQ=DAILY" && new["start", default: Time.day(2027, 1, 1)].description == "2027-03-25T10:00:00")
         #expect(new.name == "Planning" && new.tags == ["important"] && new["location"] == "Room 1" && new["com.example.color"] == "red" && new.unit(of: "com.example.cost") == "EUR")
         #expect(new["uid", default: ""].count == 36 && node["uid"] == "a")
-        #expect(new.children.map(\.name) == ["Tom"] && new.children[0]["reply"] == "accepted" && node.children.count == 3 && wrong.parent == node)
+        #expect(new.children.map(\.name) == ["Tom"] && new.children[0]["reply"] == "accepted" && new.children[0].children.map(\.name) == ["vegetarian"] && new.children[0]["uid", default: ""].count == 36 && node.children.count == 3 && wrong.parent == node)
 
         #expect(throws: TypingError.self) { try Event.Split(Event(node)!, at: Event(node)!.times().next()!) }
         let extra = try node.add(Kind.eventChange, attributes: ["of": Time(text: "2027-03-23T11:00")])
         let time = try #require(Event(node)!.times().first { $0.changes == [extra] })
         #expect(throws: TypingError("This time isn't one of the rule")) { try Event.Split(Event(node)!, at: time) }
-        let nowhere = try event("2027-03-22T10:00[Example/Nowhere]", "FREQ=DAILY")
-        #expect(throws: TypingError.self) { try Event.Split(Event(nowhere)!, at: Array(Event(nowhere)!.times().prefix(2))[1]) }
+        #expect(extra.parent == node)
+
+        // The same as in `binc-conventions`. Only the number says it if UNTIL can't. Samoa had no 30 December 2011.
+        for (start, rule, index, before, after) in [
+            ("2027-03-22T10:00[Europe/Berlin]", "FREQ=WEEKLY;COUNT=5", 2, "FREQ=WEEKLY;UNTIL=20270329T080000Z", "FREQ=WEEKLY;COUNT=3"),
+            ("2027-03-22T10:00[Europe/Berlin]", "FREQ=WEEKLY;UNTIL=20271231T120000Z", 2, "FREQ=WEEKLY;UNTIL=20270329T080000Z", "FREQ=WEEKLY;UNTIL=20271231T120000Z"),
+            ("2027-01-05", "FREQ=MONTHLY;COUNT=3;BYMONTHDAY=31", 2, "FREQ=MONTHLY;BYMONTHDAY=31;UNTIL=20270131", "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=1"),
+            ("2027-03-22T10:00[Example/Nowhere]", "FREQ=WEEKLY", 2, "FREQ=WEEKLY;COUNT=2", "FREQ=WEEKLY"), ("2027-03-22T10:00:00.500", "FREQ=WEEKLY", 2, "FREQ=WEEKLY;COUNT=2", "FREQ=WEEKLY"),
+            ("2011-12-29T10:00[Pacific/Apia]", "FREQ=DAILY", 2, "FREQ=DAILY;COUNT=2", "FREQ=DAILY"),
+        ] {
+            let node = try event(start, rule)
+            let new = try Event.Split(Event(node)!, at: Array(Event(node)!.times().prefix(index + 1))[index]).apply()
+            #expect(node["repeat"] == before && new["repeat"] == after, "\(start) \(rule)")
+        }
     }
 
     @Test func plansForRules() throws {

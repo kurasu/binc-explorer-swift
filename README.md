@@ -36,7 +36,8 @@ makes `build/Binc Explorer.app`. Its symbol is drawn by `make-icon.swift`. Witho
   weekdays and the end of the rule, move along, or it is refused if the rule can't follow.
 - Events that repeat: a dialog for rules such as every last Friday, which shows the next times. The pencil next to a time changes only this
   one, or this and all that follow. Then the old event ends before it, and a new one starts there, with a copy of its values, participants
-  and links. The times that are different move to the new one, tasks stay, and nothing links the two.
+  and links. The times that are different move to the new one, tasks stay, and nothing links the two. It is what
+  `../binc-rs/docs/conventions/event.md` says.
 
 ## Servers
 

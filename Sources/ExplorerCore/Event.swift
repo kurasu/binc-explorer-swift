@@ -285,7 +285,7 @@ public struct Event {
     }
 
     /// This time and all that follow as an event of their own, so that they can be changed. The rule of the first one ends before that.
-    /// Together, both take place when the event did before, and nothing links them.
+    /// Together, both take place when the event did before, and nothing links them. `Split` in `binc-conventions` does the same.
     public struct Split {
         private let node: Node
         private let start: Time
@@ -295,7 +295,6 @@ public struct Event {
         /// Throws an error that says why it isn't possible
         public init(_ event: Event, at time: Occurrence) throws(TypingError) {
             node = event.node
-            start = time.of
             let rule = node["repeat", default: ""]
             guard event.repetition == .rule else { throw "This event has no rule that can be read here" }
             if time.of.onClock == event.start.time.onClock { throw "This is the first time, so change the event itself" }
@@ -307,11 +306,18 @@ public struct Event {
                 if planned > of || count == mostTimes { throw "This time isn't one of the rule" }
                 (count, last) = (count + 1, planned)
             }
-            guard let lastTime = event.start.time.with(clock: last), let until = until(lastTime) else { throw "Nobody knows the time zone \(start.zone ?? "")" }
+            guard let start = event.start.time.with(clock: of) else { throw "This isn't a time" }
+            self.start = start
+            // Nobody can write UNTIL without knowing the time zone. It also isn't exact if the start has parts of a second, or if a whole
+            // day was skipped there.
+            var before = "COUNT=\(count)"
+            if let until = event.start.time.with(clock: last).flatMap(until),
+                let times = Event.times(event.start.time, Rule.with(end: until, rule)), times.prefix(count + 1).reduce(0, { count, _ in count + 1 }) == count
+            { before = until }
             var end = Rule.end(of: rule)
             // The first ones don't count any more
             if let all = end.flatMap({ $0.hasPrefix("COUNT=") ? Int($0.dropFirst(6)) : nil }) { end = "COUNT=\(all - count)" }
-            rules = (Rule.with(end: until, rule), Rule.with(end: end, rule))
+            rules = (Rule.with(end: before, rule), Rule.with(end: end, rule))
             moving = event.changes.filter { $0.key >= of }.values.joined().map(\.node)
         }
 
@@ -320,14 +326,15 @@ public struct Event {
         @discardableResult
         public func apply() throws -> Node {
             try node.document.transaction {
-                let new = try node.copy(to: node.parent!, at: node.index + 1) { $0 == Kind.participant || $0 == Kind.bookmark }
+                let new = try node.copy(to: node.parent!, at: node.index + 1)
                 try new.set("uid", to: UUID().uuidString.lowercased())
                 try new.set("start", to: start)
                 try new.set("repeat", to: rules.after)
                 try node.set("repeat", to: rules.before)
-                // In their order, because the last one wins
                 let moving = Set(moving)
-                for change in node.children where moving.contains(change) { try change.move(to: new) }
+                for child in node.children {
+                    if moving.contains(child) { try child.move(to: new) } else if [Kind.participant, Kind.bookmark].contains(child.type) { try child.copyAll(to: new) }
+                }
                 return new
             }
         }
