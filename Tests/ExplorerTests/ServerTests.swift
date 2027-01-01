@@ -322,6 +322,65 @@ extension WindowTests {
             again.close()
         }
 
+        /// Copies go when they are old, or when the document was removed for good, but never with changes that only they have
+        @Test func storedCopies() async throws {
+            let documents = WindowTests.documents
+            let servers = services.servers
+            services.ask = { _, _ in "" }
+            func stored() async -> [String] { await servers.storedDocuments().map(\.address.path) }
+            func open(_ path: String) async throws -> ExplorerDocument {
+                let document = await documents.open(server.address(path), services, display: false)
+                try await document.server?.settle()
+                return document
+            }
+            func close(_ document: ExplorerDocument) async throws {
+                let address = try #require(document.server).address
+                document.close()
+                await documents.waitUntilClosed(address)
+            }
+            for name in ["a", "b", "c", "d/e", "f"] {
+                try await servers.create(try WindowTests.small(), at: server.address(name + ".binc"))
+                try await close(open(name + ".binc"))
+            }
+            #expect(await stored() == ["a.binc", "b.binc", "c.binc", "d/e.binc", "f.binc"])
+
+            // In the trash, it can still be put back
+            await services.delete(.init(server.address("a.binc")), nil)
+            #expect(await stored().contains("a.binc"))
+            let trash = try await servers.deleted(on: server.address())
+            await services.delete(.init(try #require(trash.first).address), nil)
+            #expect(await stored() == ["b.binc", "c.binc", "d/e.binc", "f.binc"])
+
+            // Another document has the old address now, and one is still in a window
+            await services.delete(.init(server.address("b.binc")), nil)
+            try await servers.create(try WindowTests.small(), at: server.address("b.binc"))
+            let window = try await open("c.binc")
+            await services.delete(.init(try #require(window.server)), nil)
+            try await wait("in the trash") { window.server?.isInTrash == true }
+            await services.delete(.init(server.address("d")), nil)
+            await services.delete(.init(server.address(Trash.folder)), nil)
+            #expect(try await servers.deleted(on: server.address()).isEmpty)
+            // The one in the window is at its old address, or in the trash already
+            #expect(await stored().count == 3)
+            #expect(window.store.document.root.name == "Garden")
+            try await close(window)
+            #expect(await stored() == ["b.binc", "f.binc"])
+
+            // One has a change that the server doesn't have
+            let garden = try await open("f.binc")
+            server.stop()
+            try await wait("offline") { if case .offline = garden.server?.status { true } else { false } }
+            garden.store.edit { garden.store.document.root.name = "Only here" }
+            try await close(garden)
+            await services.removeOldCopies(now: .now + Services.timeForCopies - 60)
+            #expect(await stored() == ["b.binc", "f.binc"])
+            await services.removeOldCopies(now: .now + Services.timeForCopies + 60)
+            #expect(await stored() == ["f.binc"])
+            let again = await documents.open(server.address("f.binc"), services, display: false)
+            #expect(again.store.document.root.name == "Only here")
+            try await close(again)
+        }
+
         /// What AppKit does when the program ends, and when it starts again
         @Test func windowsComeBack() async throws {
             let documents = WindowTests.documents

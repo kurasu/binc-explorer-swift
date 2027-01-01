@@ -50,6 +50,10 @@ with their folders, documents and trash. The app also opens `binc://`, `bincs://
 - Windows come back when the app starts again, as those with files do. That is off in macOS at first: System Settings > Desktop & Dock >
   Close windows when quitting an application.
 - Without a connection, everything goes on, and is sent later, also after the app was closed. The window says how much isn't sent yet.
+- Documents that were open have a copy on this computer, in `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`. It is
+  removed if it wasn't used for 90 days, which the app looks at when it starts, and at once if the document is removed for good here, or with
+  its window if it is open. If somebody else removes the document for good, the copy stays for the 90 days, because it can be the last one.
+  A copy with changes that were not sent is never removed.
 - Logging in with the browser. The app names the server and the provider first. Logins are in the keychain, separate from those of `binc login`.
 - New documents, and copies of files on a server. Rename, move, put into the trash, put back, remove for good, empty the trash, in File > Server
   and with a right click in the sidebar
@@ -72,8 +76,6 @@ The menus show most of them. These work while the nodes have the cursor:
 
 - If two people edit the same comment at once, the later one wins.
 - Logging in with a code on another device
-- The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
-  `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
 - Rules with more than the dialog knows, such as every Friday the 13th, have to be typed.
 - In the table of an array, only one element can be selected, so there is no copy and paste of a part. New arrays can't be made here.
 

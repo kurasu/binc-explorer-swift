@@ -161,9 +161,52 @@ public final class Services {
             question.button = "Put into the Trash"
         }
         await ask(&question, window) { [self] _ in
+            // Afterwards, nobody can tell what was in the trash
+            let removed = !target.address.isInTrash ? [] : target.address.path != Trash.folder ? [target.address]
+                : [target.address] + ((try? await servers.deleted(on: target.address.server)) ?? []).map(\.address)
             try await servers.delete(target.address, id: target.id)
             lookAgain()
+            await removeCopies(of: removed)
         }
+    }
+
+    // MARK: Stored copies
+
+    /// How long a copy stays here that nobody opens
+    static let timeForCopies: TimeInterval = 90 * 86400
+    /// What was removed for good from here while a window had it. Its copy goes with the window.
+    @ObservationIgnored private var removed: Set<ServerAddress> = []
+
+    /// The library never removes a copy with changes that were not sent, or one that is open in any program
+    func removeOldCopies(now: Date = .now) async {
+        for copy in await servers.storedDocuments() where copy.unsent == 0 && copy.lastUsed.addingTimeInterval(Self.timeForCopies) < now {
+            _ = try? await servers.removeStored(copy.address)
+        }
+    }
+
+    /// Something in the trash was removed for good. If it was never opened there, then its copy still has the address from before that.
+    private func removeCopies(of places: [ServerAddress]) async {
+        if places.isEmpty { return }
+        let places = Set(places + places.filter { $0.path != Trash.folder }.map(\.withoutTrash))
+        for copy in await servers.storedDocuments() {
+            // It can be in a folder that was removed
+            let isRemoved = places.contains { $0.server == copy.address.server && ($0.path == copy.address.path || copy.address.path.hasPrefix($0.path + "/")) }
+            if isRemoved { await removeCopy(of: copy.address) }
+        }
+    }
+
+    private func removeCopy(of address: ServerAddress) async {
+        // By now, another document can have the same address. Without an answer, the copy stays until it is old.
+        do { if try await servers.list(address.folder).contains(where: { $0.name == address.name }) { return } } catch ServerError.notFound {} catch { return }
+        if (try? await servers.removeStored(address)) == false { removed.insert(address) }
+    }
+
+    func wasClosed(_ address: ServerAddress) async {
+        // The copy moves to the trash a little later than the document
+        let both = [address, address.withoutTrash]
+        if removed.isDisjoint(with: both) { return }
+        removed.subtract(both)
+        await removeCopies(of: [address])
     }
 
     /// Put a document on a server. Returns its address, or `nil` if the user doesn't want to.

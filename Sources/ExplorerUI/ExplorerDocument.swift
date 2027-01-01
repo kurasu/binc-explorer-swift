@@ -217,7 +217,7 @@ public final class ExplorerDocument: NSDocument {
     public override func close() {
         super.close()
         store.close()
-        if let server { (NSDocumentController.shared as? DocumentController)?.close(server) } else { store.document.close() }
+        if let server { (NSDocumentController.shared as? DocumentController)?.close(server, services) } else { store.document.close() }
     }
 
     /// Nobody has done anything with it
@@ -266,13 +266,17 @@ final class DocumentController: NSDocumentController {
     /// Documents on servers whose last changes are being sent
     private var closing: [ServerAddress: Task<Void, Never>] = [:]
 
-    func close(_ server: ServerDocument) {
+    func close(_ server: ServerDocument, _ services: Services) {
         let address = server.address
         closing[address] = Task {
             await server.close()
+            await services.wasClosed(address)
             closing[address] = nil
         }
     }
+
+    /// Until the last changes of a document were sent
+    func waitUntilClosed(_ address: ServerAddress) async { await closing[address]?.value }
 
     /// Open a document on a server, or show the window that has it. If it doesn't exist, the window says so.
     @discardableResult
@@ -284,7 +288,7 @@ final class DocumentController: NSDocumentController {
             return document
         }
         if let document = shown() { return document }
-        await closing[address]?.value
+        await waitUntilClosed(address)
         let unused = documents.compactMap { $0 as? ExplorerDocument }.filter(\.isUnused)
         let server = await services.servers.open(address)
         // Somebody has clicked twice
@@ -344,6 +348,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // The first one that is made is the shared one
         _ = DocumentController()
         NSApp.mainMenu = mainMenu()
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        Task {
+            // After the windows that come back
+            try? await Task.sleep(for: .seconds(20))
+            await Services.shared.removeOldCopies()
+        }
     }
 
     /// Files, and addresses that others open
