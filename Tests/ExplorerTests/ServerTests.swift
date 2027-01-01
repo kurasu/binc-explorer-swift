@@ -453,6 +453,29 @@ extension WindowTests {
             await shown.settle(300)
             await shown.picture("server-logged-in")
 
+            // Somebody else has a folder that others may only read
+            let logins = Logins(.file(folder.url.appending(path: "other")))
+            let name = try await logins.logIn(to: server.address(), info) { url in
+                Task { _ = try? await URLSession.shared.data(from: URL(string: url.absoluteString + "&login=bob")!) }
+            }
+            let other = Servers(tokens: logins)
+            try await other.create(try Rights([.person(name): .manage, .everybody: .read]).document(), at: server.address("shared/.rights.binc"))
+            try await other.create(try WindowTests.small(), at: server.address("shared/garden.binc"))
+            let reader = Shown(Store(await services.servers.open(server.address("shared/garden.binc")), services: services))
+            try await wait("it is there") { reader.store.status == .live }
+            #expect(!reader.store.isEditable && reader.store.server?.canEdit == false)
+            let rights = await other.open(server.address("shared/.rights.binc"))
+            try await rights.settle()
+            await reader.settle(300)
+            await reader.picture("server-only-reading")
+            try Rights([.person(name): .manage, .everybody: .write]).write(to: rights.document)
+            try await wait("now it can be changed") { reader.store.isEditable }
+            await rights.close()
+            await close(reader)
+            // The list has the folder by now
+            await shown.settle(1200)
+            await shown.picture("server-list-followed")
+
             try await services.logOut(from: server.address())
             try await wait("logged out") { if case .loginNeeded = store.status { true } else { false } }
             await close(shown)

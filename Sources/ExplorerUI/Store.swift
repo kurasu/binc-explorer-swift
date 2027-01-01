@@ -554,6 +554,10 @@ public final class Store {
         case .status: tell(.status)
         case .people: tell(.people)
         case .moved: tell(.moved)
+        // Everything that can be edited looks different then
+        case .right:
+            revision += 1
+            tell(.status)
         case .unclear, .notStored: break
         }
     }

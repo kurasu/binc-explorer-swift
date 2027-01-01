@@ -99,7 +99,8 @@ struct NoticesView: View {
             let count = store.unsent
             let unsent = count == 0 ? "" : count == 1 ? " 1 change is not sent yet." : " \(count) changes are not sent yet."
             switch status {
-            case .live: EmptyView()
+            case .live:
+                if !server.canEdit { line("lock", .blue, "You may only read this document.") { EmptyView() } }
             case .opening:
                 if !server.isReceived { line("arrow.down.circle", .blue, "Getting the document from \(server.address.host)…") { EmptyView() } }
             case .offline(let reason):

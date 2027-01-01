@@ -87,6 +87,8 @@ private struct ChangeButtons: View {
 private struct Reading<Result: Sendable, Content: View>: View {
     let services: Services
     let address: ServerAddress
+    /// Read it again when others have changed something in the folder
+    var follows = false
     let read: () async throws -> Result
     @ViewBuilder let content: (Result) -> Content
 
@@ -116,6 +118,18 @@ private struct Reading<Result: Sendable, Content: View>: View {
                 // What is on the screen may be old then
                 if !Task.isCancelled { (result, self.error) = (nil, error as? ServerError ?? .offline(error.localizedDescription)) }
             }
+        }.task(id: address) {
+            if !follows { return }
+            let folder = services.servers.follow(address)
+            var isKnown = false
+            folder.onChange = {
+                guard folder.status == .live else { return }
+                // What is there at first is read anyway
+                if isKnown { isTryingAgain += 1 }
+                isKnown = true
+            }
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            folder.close()
         }
     }
 }
@@ -128,7 +142,7 @@ private struct ServerContents: View {
     let open: (ServerAddress) -> Void
 
     var body: some View {
-        Reading(services: services, address: address) { try await services.servers.list(address) } content: { entries in
+        Reading(services: services, address: address, follows: true) { try await services.servers.list(address) } content: { entries in
             ForEach(entries, id: \.name) { entry in
                 let place = address.appending(entry.name)
                 if entry.isFolder {
