@@ -7,7 +7,7 @@ library in `../binc-swift`. It covers the same ground as the explorer in Rust (`
 ./make-app.sh
 ```
 
-makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer some/file.binc` works as well. It needs macOS 15, and Swift 6.4 to build.
+makes `build/Binc Explorer.app`. Its symbol is drawn by `make-icon.swift`. Without the bundle, `swift run BincExplorer some/file.binc` works as well. It needs macOS 15, and Swift 6.4 to build.
 
 ## What it does
 
@@ -75,7 +75,6 @@ The menus show most of them. These work while the nodes have the cursor:
   `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
 - Rules with more than the dialog knows, such as every Friday the 13th, have to be typed.
 - In the table of an array, only one element can be selected, so there is no copy and paste of a part. New arrays can't be made here.
-- A symbol for the program
 
 Not tried: servers with a real provider for logins, VoiceOver, Macs with Intel, and macOS before 27.
 
