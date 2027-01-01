@@ -114,6 +114,7 @@ private struct AttributeRow: View {
     let store: Store
     let node: Node
     let attribute: Node.Attribute
+    @State private var isShowingNumbers = false
 
     var body: some View {
         Row(attribute.name ?? "#\(attribute.id)") {
@@ -152,7 +153,13 @@ private struct AttributeRow: View {
             }.controlSize(.small)
         case .array(let array):
             Text(store.shown.describe(value, unit: attribute.unit)).textSelection(.enabled)
-            if array.isPicture { Picture(value: value, largest: 200) } else { ArrayTable(table: ArrayExcerpt(array)) }
+            if array.isPicture {
+                Picture(value: value, largest: 200)
+                Button("Numbers…") { isShowingNumbers = true }.controlSize(.small)
+                    .sheet(isPresented: $isShowingNumbers) { ArraySheet(store: store, node: node, name: attribute.name, array: array) { isShowingNumbers = false } }
+            } else {
+                ArrayView(store: store, node: node, name: attribute.name, array: array)
+            }
         case .text(let text):
             if let name = attribute.name { TextValueField(store: store, node: node, name: name, isLong: true, keepsEmpty: true) }
             Text(text.shown).textSelection(.enabled)
@@ -190,26 +197,6 @@ extension FormattedText {
             // It only looks like one, because the address could be anything
             if run.formats["link"] != nil { part.underlineStyle = .single }
             result += part
-        }
-    }
-}
-
-private struct ArrayTable: View {
-    let table: ArrayExcerpt
-
-    var body: some View {
-        if table.rows.isEmpty { Note("It is empty.") } else {
-            ScrollView(.horizontal) {
-                Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 2) {
-                    ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, element in Text(element) }
-                            if table.hasMoreColumns { Text("…") }
-                        }
-                    }
-                    if table.hasMoreRows { GridRow { Text("…") } }
-                }.font(.caption.monospacedDigit()).padding(6).textSelection(.enabled)
-            }.background(.quinary, in: .rect(cornerRadius: 4))
         }
     }
 }

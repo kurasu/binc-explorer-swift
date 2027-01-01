@@ -1,28 +1,122 @@
 import Binc
 import Foundation
 
-/// The first rows and columns of an array. With more than two dimensions, the others are 0.
-public struct ArrayExcerpt {
-    public static let rows = 16
-    public static let columns = 8
+/// An array as a table, of which only the wanted part is read, because it can be larger than the memory. The last two dimensions are the
+/// rows and columns, and `layer` says where in the others. One dimension is a list from top to bottom.
+public struct ArrayTable {
+    public let array: NDArray
+    /// One index for each dimension before the last two
+    public let layer: [Int]
+    public let rows, columns: Int
 
-    public let rows: [[String]]
-    public let hasMoreRows, hasMoreColumns: Bool
-
-    public init(_ array: NDArray) {
+    /// A layer that isn't there any more becomes the last one
+    public init(_ array: NDArray, layer: [Int] = []) {
         let shape = array.shape
-        var count = shape.map { _ in 1 }
-        // One dimension is a list from top to bottom
-        let rowAxis = max(0, shape.count - 2)
-        count[rowAxis] = min(shape[rowAxis], Self.rows)
-        if shape.count > 1 { count[shape.count - 1] = min(shape[shape.count - 1], Self.columns) }
-        hasMoreRows = shape[rowAxis] > Self.rows
-        hasMoreColumns = shape.count > 1 && shape[shape.count - 1] > Self.columns
-        // Empty as well if one of the others has the size 0, so there is nothing to show
-        let part = try? array.part(at: shape.map { _ in 0 }, shape: count)
-        let elements = part.flatMap { $0.count == 0 ? nil : $0.elements(as: Value.self) } ?? []
-        let columns = shape.count > 1 ? max(1, count[shape.count - 1]) : 1
-        rows = stride(from: 0, to: elements.count, by: columns).map { row in elements[row..<min(row + columns, elements.count)].map(\.description) }
+        let others = shape.dropLast(2)
+        self.array = array
+        self.layer = others.enumerated().map { index, size in max(0, min(layer.indices.contains(index) ? layer[index] : 0, size - 1)) }
+        let isEmpty = others.contains(0)
+        rows = isEmpty ? 0 : shape[max(0, shape.count - 2)]
+        columns = isEmpty ? 0 : shape.count > 1 ? shape[shape.count - 1] : 1
+    }
+
+    public var isList: Bool { array.shape.count == 1 }
+    public var rowAxis: Int { max(0, array.shape.count - 2) }
+
+    private func position(_ row: Int, _ column: Int) -> [Int] { layer + (isList ? [row] : [row, column]) }
+
+    /// The elements in a part, row by row
+    public func elements(rows: Range<Int>, columns: Range<Int>) -> [[Value]] {
+        let (rows, columns) = (rows.clamped(to: 0..<self.rows), columns.clamped(to: 0..<self.columns))
+        if rows.isEmpty || columns.isEmpty { return [] }
+        let shape = layer.map { _ in 1 } + (isList ? [rows.count] : [rows.count, columns.count])
+        guard let all = try? array.part(at: position(rows.lowerBound, columns.lowerBound), shape: shape).elements(as: Value.self) else { return [] }
+        return stride(from: 0, to: all.count, by: columns.count).map { Array(all[$0..<$0 + columns.count]) }
+    }
+
+    public func element(_ row: Int, _ column: Int) -> Value? { elements(rows: row..<row + 1, columns: column..<column + 1).first?.first }
+
+    /// An element as it is shown in the table. Long fractions are rounded, and never cut, because that could hide the exponent.
+    public func short(_ element: Value) -> String {
+        let text = element.description
+        return switch element {
+        case .float(let value) where text.count > 12: String(format: "%.6g", value)
+        case .double(let value) where text.count > 12: String(format: "%.6g", value)
+        default: text
+        }
+    }
+
+    /// What somebody has typed, as an array with this element only
+    private func read(_ text: String) throws -> NDArray {
+        let type: ValueType = switch array.elementType {
+        case .bool: .bool
+        case .uint8: .u8
+        case .uint16: .u16
+        case .uint24: .u24
+        case .uint32: .u32
+        case .uint64: .u64
+        case .int8: .i8
+        case .int16: .i16
+        case .int24: .i24
+        case .int32: .i32
+        case .int64: .i64
+        case .float16, .float: .f32
+        case .double: .f64
+        }
+        func make(_ element: some NDArrayContent) throws -> NDArray {
+            do { return try NDArray([element], of: array.elementType) } catch { throw "“\(text)” is too large for \(array.elementType)" as TypingError }
+        }
+        let one: NDArray = switch try type.read(text) {
+        case .bool(let value): try make(value)
+        case .uint8(let value): try make(value)
+        case .uint16(let value): try make(value)
+        case .uint24(let value): try make(value.rawValue)
+        case .uint32(let value): try make(value)
+        case .uint64(let value): try make(value)
+        case .int8(let value): try make(value)
+        case .int16(let value): try make(value)
+        case .int24(let value): try make(value.rawValue)
+        case .int32(let value): try make(value)
+        case .int64(let value): try make(value)
+        case .float(let value): try make(value)
+        case .double(let value): try make(value)
+        default: throw "This can't be typed" as TypingError
+        }
+        return try NDArray(array.elementType, shape: array.shape.map { _ in 1 }, data: one.data)
+    }
+
+    // MARK: Changing it
+
+    /// Inserting and removing copies the array, which needs its size in memory
+    public static let mostToMove = 20_000_000
+    public var canMove: Bool { array.count <= Self.mostToMove }
+
+    /// The array in the document, if it still has the size that is on the screen. Otherwise a row could be another one.
+    private func target(_ node: Node, _ name: String) throws -> EditableArray {
+        let target = node.array(name)
+        guard let now = target.value, now.shape == array.shape, now.elementType == array.elementType else {
+            throw "Somebody else has changed the size of the array, so this wasn’t done" as TypingError
+        }
+        return target
+    }
+
+    public func set(_ row: Int, _ column: Int, to text: String, in node: Node, _ name: String) throws {
+        let element = try read(text)
+        try target(node, name).update(at: position(row, column), with: element)
+    }
+
+    /// New rows or columns are 0, in all layers
+    public func insert(at index: Int, isRow: Bool, in node: Node, _ name: String) throws {
+        guard canMove else { throw "The array is too large for this" as TypingError }
+        var shape = array.shape
+        let axis = isRow ? rowAxis : rowAxis + 1
+        shape[axis] = 1
+        try target(node, name).insert(NDArray(array.elementType, shape: shape), at: index, axis: axis)
+    }
+
+    public func remove(at index: Int, isRow: Bool, in node: Node, _ name: String) throws {
+        guard canMove else { throw "The array is too large for this" as TypingError }
+        try target(node, name).remove(index..<index + 1, axis: isRow ? rowAxis : rowAxis + 1)
     }
 }
 

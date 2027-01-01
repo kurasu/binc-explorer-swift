@@ -17,8 +17,11 @@ makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer som
 - Damaged files, as far as they can be read. Files that are in use or can't be changed open for reading.
 - The nodes as a tree, or in columns. Add, rename, remove and move them, also several, by dragging or with keys
 - Type, name and tags
-- Values of all types: text, numbers with units, times, references, pictures, binary data, arrays as tables or pictures. Formatted text can be
-  changed, and keeps its formats, which can't be changed here.
+- Values of all types: text, numbers with units, times, references, pictures, binary data, arrays. Formatted text can be changed, and keeps
+  its formats, which can't be changed here.
+- Arrays as tables, in the inspector or larger in a sheet, and as pictures if they look like one. Type to change an element, and use the
+  arrows, Return, Tab and Space. Rows and columns can be added and removed up to 20 million elements. Only what is visible is read, so an
+  array can be larger than the memory. With more than two dimensions, the others are chosen above the table.
 - References as links, also to other files and documents on servers, which only open for reading. Those outside of the folder have to be
   allowed first, and a document from a server never leads to a file.
 - Comments: threads, answer, resolve, edit, remove. What was typed but not sent stays with its node.
@@ -71,7 +74,7 @@ The menus show most of them. These work while the nodes have the cursor:
 - The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
   `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
 - Rules with more than the dialog knows, such as every Friday the 13th, have to be typed.
-- Tables show the first rows and columns of an array, and can't be edited.
+- In the table of an array, only one element can be selected, so there is no copy and paste of a part. New arrays can't be made here.
 - A symbol for the program
 
 Not tried: servers with a real provider for logins, VoiceOver, Macs with Intel, and macOS before 27.

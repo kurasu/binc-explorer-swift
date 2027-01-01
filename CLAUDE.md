@@ -18,6 +18,7 @@ and the shared types (`binc.*`) in `../binc-rs/docs/conventions`.
 - `ExplorerDocument.swift` — `NSDocument`, the list of documents and the start. AppKit opens files on other threads: **what it calls for that has to be `nonisolated`,** or Swift stops the program. The test `program` finds this.
 - `WindowController.swift` — the window with all commands, `Menus.swift` the menus. A key that means something in a text field, such as ⌘⌫, must not be in a menu; `Store.handle` has those.
 - `TreeController.swift`, `ColumnsController.swift` — with AppKit, because SwiftUI is too slow for large trees. They are told about changes through `listeners`.
+- `ArrayView.swift` — the table of an array, drawn by hand, because no scroll view is large enough. **It never reads more than what is visible** (`ArrayTable` in `Arrays.swift`).
 - `NodeView.swift` (all values), `Forms.swift`, `CommentsView.swift`, `HistoryView.swift`, `Panels.swift` (notices, files) — with SwiftUI. `Fields.swift` has the fields: give a `CommitField` an `id` of node and attribute, and read `store.revision` in a view that only gets a node, or it isn't drawn again.
   **For a form for another type,** add a case to `FormType`.
 

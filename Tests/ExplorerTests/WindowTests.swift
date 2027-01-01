@@ -258,6 +258,117 @@ struct WindowTests {
         #expect(store.message == nil)
     }
 
+    /// Arrays as tables, which are scrolled and edited with keys
+    @Test func tables() async throws {
+        let document = try Self.small()
+        let node = document.root.children[0].children[0]
+        node["counts"] = try NDArray((0..<200).map { row in (0..<30).map { row * 100 + $0 } }, of: .int32)
+        node["huge"] = NDArray(.double, shape: [3, 1 << 40, 1 << 16])
+        node["list"] = try NDArray([true, false, true], of: .bool)
+        node["photo"] = try NDArray([[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [9, 9, 9]]], of: .uint8)
+        let shown = Shown(document, height: 1100)
+        defer { shown.close() }
+        let store = shown.store
+        store.select(node)
+        await shown.settle(300)
+        func grid(_ type: NDArray.ElementType, in window: NSWindow? = nil) throws -> ArrayGrid {
+            try #require(shown.views(ArrayGrid.self, in: window?.contentView).first { $0.table.array.elementType == type }, "There is no table for \(type)")
+        }
+        func press(_ character: String, _ key: NSEvent.SpecialKey?, _ grid: ArrayGrid) async throws {
+            let text = key.map { String($0.unicodeScalar) } ?? character
+            grid.keyDown(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: grid.window!.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: 0)))
+            await shown.settle(40)
+        }
+        func editor(_ grid: ArrayGrid) throws -> NSTextView { try #require(grid.window?.firstResponder as? NSTextView, "There is no field") }
+        func element(_ name: String, _ index: Int...) throws -> String {
+            let table = ArrayTable(try #require(node[name]), layer: Array(index.dropLast(2)))
+            return try #require(table.element(index[index.count - 2], index[index.count - 1])).description
+        }
+
+        // Type a number, and go on below
+        var counts = try grid(.int32)
+        shown.window.makeFirstResponder(counts)
+        counts.select(.init(row: 1, column: 2))
+        try await press("7", nil, counts)
+        try editor(counts).insertText("5", replacementRange: NSRange(location: 1, length: 0))
+        try editor(counts).doCommand(by: #selector(NSResponder.insertNewline))
+        await shown.settle()
+        #expect(try element("counts", 1, 2) == "75" && shown.window.firstResponder === counts && counts.accessibilityValue() as? String == "Row 2, column 2: 202")
+        store.undo()
+        await shown.settle()
+        #expect(try element("counts", 1, 2) == "102")
+
+        // What isn't possible stays in the field, and Escape takes it away
+        try await press("x", nil, counts)
+        try editor(counts).doCommand(by: #selector(NSResponder.insertNewline))
+        await shown.settle()
+        #expect(try editor(counts).string == "x" && element("counts", 2, 2) == "202")
+        await shown.picture("table error")
+        try editor(counts).doCommand(by: #selector(NSResponder.cancelOperation))
+        await shown.settle()
+        #expect(shown.window.firstResponder === counts)
+
+        // Whatever needs the document takes over what was typed
+        try await press("8", nil, counts)
+        store.finishEditing()
+        #expect(try element("counts", 2, 2) == "8")
+        // If the size changes in the meantime, it could be another cell
+        await shown.settle()
+        try await press("9", nil, counts)
+        store.edit { try node.array("counts").remove(0..<1) }
+        await shown.settle()
+        #expect(try element("counts", 2, 2) == "302" && element("counts", 1, 2) == "8" && shown.window.firstResponder === counts)
+        store.undo()
+        await shown.settle()
+
+        try await press("", .end, counts)
+        try await press("", .rightArrow, counts)
+        #expect(counts.accessibilityValue() as? String == "Row 199, column 3: 19903" && counts.top > 180)
+        try await press("", .pageUp, counts)
+        #expect(counts.top < 199)
+
+        // More rows than a window could ever have points
+        let huge = try grid(.double)
+        shown.window.makeFirstResponder(huge)
+        huge.select(.init(row: (1 << 40) - 1, column: (1 << 16) - 1))
+        try await press("", .carriageReturn, huge)
+        try editor(huge).selectAll(nil)
+        try editor(huge).insertText("0.1", replacementRange: try editor(huge).selectedRange())
+        try editor(huge).doCommand(by: #selector(NSResponder.insertTab))
+        await shown.settle()
+        #expect(try element("huge", 0, (1 << 40) - 1, (1 << 16) - 1) == "0.1" && element("huge", 1, (1 << 40) - 1, (1 << 16) - 1) == "0.0")
+        let list = try grid(.bool)
+        shown.window.makeFirstResponder(list)
+        list.select(.init(row: 1, column: 0))
+        try await press(" ", nil, list)
+        #expect(ArrayTable(try #require(node["list"])).element(1, 0) == .bool(true))
+        await shown.picture("tables")
+
+        // An earlier state can be read only
+        store.show(try #require(store.history.last))
+        await shown.settle(300)
+        #expect(store.message == nil)
+        store.show(nil)
+        await shown.settle(300)
+        counts = try grid(.int32)
+        #expect(counts.table.rows == 200)
+
+        // In a window of its own
+        let host = NSHostingView(rootView: ArraySheet(store: store, node: node, name: "counts", array: try #require(node["counts"])) {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.level = shown.window.level
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        await shown.settle(300)
+        try grid(.int32, in: window).select(.init(row: 100, column: 20))
+        await Self.picture(of: window, "table large")
+        window.close()
+    }
+
     @Test func everyExample() async throws {
         // Forms have to show anything, also what isn't as the conventions say
         let folder = repositories.appending(path: "binc-rs/docs/conventions/examples")

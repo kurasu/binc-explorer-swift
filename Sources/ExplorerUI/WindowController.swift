@@ -130,8 +130,8 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
         if !split.splitViewItems[0].isCollapsed { store.services.lookAgain() }
     }
 
-    /// Fields in the inspector have their own undo while somebody types
-    private var typing: UndoManager? { (window?.firstResponder as? NSTextView)?.undoManager }
+    /// Fields in the inspector and in sheets have their own undo while somebody types
+    private var typing: UndoManager? { ((window?.attachedSheet ?? window)?.firstResponder as? NSTextView)?.undoManager }
 
     // MARK: Commands
 

@@ -493,11 +493,49 @@ struct EditTests {
     }
 
     @Test func arrays() throws {
-        var table = ArrayExcerpt(try NDArray([[1, 2], [3, 4]], of: .int16))
-        #expect(table.rows == [["1", "2"], ["3", "4"]] && !table.hasMoreRows && !table.hasMoreColumns)
-        table = ArrayExcerpt(NDArray(.float, shape: [2, 1 << 25, 1 << 20]))
-        #expect(table.rows.count == 16 && table.rows[0].count == 8 && table.hasMoreRows && table.hasMoreColumns)
-        #expect(ArrayExcerpt(try NDArray([1.5, 2], of: .float16)).rows == [["1.5"], ["2.0"]] && ArrayExcerpt(NDArray(.uint8, shape: [0, 4])).rows == [])
+        func shown(_ table: ArrayTable, _ rows: Range<Int>, _ columns: Range<Int>) -> [[String]] { table.elements(rows: rows, columns: columns).map { $0.map(table.short) } }
+        #expect(shown(ArrayTable(try NDArray([[1, 2], [3, 4]], of: .int16)), 0..<9, 1..<9) == [["2"], ["4"]])
+        #expect(shown(ArrayTable(try NDArray([1.5, 2], of: .float16)), 0..<9, 0..<9) == [["1.5"], ["2.0"]])
+        #expect(shown(ArrayTable(try NDArray([1.0 / 3, 1.23456789012e-30], of: .double)), 0..<2, 0..<1) == [["0.333333"], ["1.23457e-30"]])
+        let empty = ArrayTable(NDArray(.uint8, shape: [0, 4]))
+        #expect(shown(empty, 0..<9, 0..<9) == [] && empty.rows == 0 && empty.columns == 4 && ArrayTable(NDArray(.uint8, shape: [0, 4, 4])).rows == 0)
+
+        // Much larger than the memory
+        let d = BincDocument()
+        d.root["data"] = NDArray(.float, shape: [2, 1 << 25, 1 << 20])
+        var table = ArrayTable(try #require(d.root["data"]), layer: [1])
+        #expect(table.rows == 1 << 25 && table.columns == 1 << 20 && !table.canMove)
+        try table.set(table.rows - 1, 7, to: "2.5", in: d.root, "data")
+        table = ArrayTable(try #require(d.root["data"]), layer: [5])
+        #expect(table.layer == [1] && shown(table, table.rows - 2..<table.rows, 6..<8) == [["0.0", "0.0"], ["0.0", "2.5"]])
+        #expect(ArrayTable(table.array).element(table.rows - 1, 7)?.description == "0.0")
+        #expect(throws: TypingError.self) { try table.insert(at: 0, isRow: true, in: d.root, "data") }
+
+        for (type, good, bad) in [
+            (NDArray.ElementType.bool, "true", "2"), (.uint8, "255", "256"), (.int8, "-128", "-129"), (.uint16, "65535", "-1"), (.int16, "-32768", "1.5"), (.uint24, "16777215", "16777216"),
+            (.int24, "-8388608", "8388608"), (.uint32, "4294967295", "x"), (.int32, "-5", ""), (.uint64, "18446744073709551615", "1e3"), (.int64, "-9223372036854775808", "9223372036854775808"),
+            (.float16, "-1.5", "70000"), (.float, "1e-10", "a"), (.double, "0.1", "1,5"),
+        ] {
+            d.root["table"] = NDArray(type, shape: [2, 3])
+            let table = ArrayTable(try #require(d.root["table"]))
+            try table.set(1, 2, to: good, in: d.root, "table")
+            #expect(throws: TypingError.self, "\(type)") { try table.set(0, 0, to: bad, in: d.root, "table") }
+            let new = ArrayTable(try #require(d.root["table"]))
+            #expect(new.element(1, 2)?.description == good && new.element(0, 0)?.description == ArrayTable(NDArray(type, shape: [1])).element(0, 0)?.description, "\(type)")
+        }
+
+        // Rows and columns
+        d.root["table"] = try NDArray([[1, 2], [3, 4]], of: .int8)
+        func now() throws -> ArrayTable { ArrayTable(try #require(d.root["table"])) }
+        let old = try now()
+        try old.insert(at: 1, isRow: true, in: d.root, "table")
+        #expect(throws: TypingError.self) { try old.set(1, 0, to: "9", in: d.root, "table") }
+        try now().insert(at: 2, isRow: false, in: d.root, "table")
+        #expect(try shown(now(), 0..<9, 0..<9) == [["1", "2", "0"], ["0", "0", "0"], ["3", "4", "0"]])
+        try now().remove(at: 0, isRow: false, in: d.root, "table")
+        try now().remove(at: 1, isRow: true, in: d.root, "table")
+        #expect(try shown(now(), 0..<9, 0..<9) == [["2", "0"], ["4", "0"]])
+
         let picture = try NDArray([[[1], [2], [3]], [[4], [5], [6]]], of: .uint8)
         let small = picture.pixels(largest: 2)
         #expect(small?.width == 2 && small?.height == 1 && small?.rgba == Data([1, 1, 1, 255, 3, 3, 3, 255]))
