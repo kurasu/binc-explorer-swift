@@ -7,7 +7,7 @@ and the shared types (`binc.*`) in `../binc-rs/docs/conventions`.
 
 `ExplorerCore` draws nothing:
 
-- `Event.swift`, `Rule.swift` — when events take place, as in `binc-conventions` in Rust. **Set a start only with `Event.Move`,** which moves the changes, the weekdays and the end of the rule along.
+- `Event.swift`, `Rule.swift` — when events take place, as in `binc-conventions` in Rust. **Set a start only with `Event.Move`,** which moves the changes, the weekdays and the end of the rule along. `RulePlan.swift` is what the dialog for rules knows (`RuleView.swift`).
 - `Conventions.swift` — tasks, people and names of nodes. `Address.swift`: **ask it before anything opens an address from a document.**
 - `ValueType.swift`, `TimeText.swift` — typed text to values. `Words.swift` — values and changes in words. `Merge.swift` — what somebody types, with what others do to the same text. `Compaction.swift` — removing old history. `Comparison.swift`, `Search.swift`, `Arrays.swift`, `Tree.swift` (moving, XML).
 

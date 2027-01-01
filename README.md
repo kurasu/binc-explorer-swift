@@ -31,6 +31,9 @@ makes `build/Binc Explorer.app`. Without the bundle, `swift run BincExplorer som
 - Forms for `binc.task`, `binc.person`, `binc.participant`, `binc.event`, `binc.event.change`, `binc.bookmark` and `binc.folder`, next to the list
   of all values. Whatever a form doesn't know stays in the document. If the start of an event moves, the times that are different, and the
   weekdays and the end of the rule, move along, or it is refused if the rule can't follow.
+- Events that repeat: a dialog for rules such as every last Friday, which shows the next times. The pencil next to a time changes only this
+  one, or this and all that follow. Then the old event ends before it, and a new one starts there, with a copy of its values, participants
+  and links. The times that are different move to the new one, tasks stay, and nothing links the two.
 
 ## Servers
 
@@ -67,7 +70,7 @@ The menus show most of them. These work while the nodes have the cursor:
 - Logging in with a code on another device
 - The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
   `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
-- An event can't be split into "this one and all that follow", and there is no dialog for unusual rules, which are typed.
+- Rules with more than the dialog knows, such as every Friday the 13th, have to be typed.
 - Tables show the first rows and columns of an array, and can't be edited.
 - A symbol for the program
 

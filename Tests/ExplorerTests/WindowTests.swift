@@ -219,6 +219,45 @@ struct WindowTests {
         }
     }
 
+    /// The dialog for rules, and an event of which a part was changed
+    @Test func rules() async throws {
+        let shown = Shown(try Self.example("repeating"), height: 1000)
+        defer { shown.close() }
+        let store = shown.store
+        func rule(_ name: String, _ picture: String) async throws {
+            let node = try #require(store.document.nodes(name: name).first)
+            let host = NSHostingView(rootView: RuleEditor(store: store, node: node, start: try #require(node.time("start", .planned)), rule: node["repeat", default: ""]) {})
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.level = shown.window.level
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            await shown.settle()
+            await Self.picture(of: window, picture)
+            // As if somebody presses Return
+            let button = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            #expect(window.performKeyEquivalent(with: button))
+            window.close()
+        }
+        let run = try #require(store.document.nodes(name: "Morning run").first)
+        store.edit { run["repeat"] = "FREQ=MONTHLY;BYMONTHDAY=1,15,-1;COUNT=9" }
+        try await rule("Morning run", "rule numbers")
+        #expect(run["repeat"] == "FREQ=MONTHLY;BYMONTHDAY=15,-1,1;COUNT=9" || run["repeat"] == "FREQ=MONTHLY;BYMONTHDAY=1,15,-1;COUNT=9")
+        // The start moves to the first of the days
+        #expect(run["start", default: Time.day(2000, 1, 1)].description == "2026-01-15T07:00:00")
+        try await rule("Team lunch", "rule position")
+        try await rule("Night walk", "rule unknown")
+        #expect(store.document.nodes(name: "Night walk").first!["repeat"] == "FREQ=MONTHLY;BYDAY=-1FR")
+        let lunch = try #require(store.document.nodes(name: "Team lunch").first)
+        store.select(lunch)
+        await shown.settle()
+        await shown.picture("event rule")
+        #expect(store.message == nil)
+    }
+
     @Test func everyExample() async throws {
         // Forms have to show anything, also what isn't as the conventions say
         let folder = repositories.appending(path: "binc-rs/docs/conventions/examples")

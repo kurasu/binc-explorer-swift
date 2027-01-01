@@ -309,19 +309,27 @@ private struct Repetition: View {
     @State private var error: String?
 
     private enum Asked { case day, count }
+    @State private var isPlanning = false
 
     var body: some View {
         let rule = node["repeat", default: ""]
         let base = Event.ruleWithoutEnd(rule)
         let isUsual = Event.usualRules.contains { $0.0 == base }
         Row("Repeats") {
+            let start = node.time("start", .planned)
             Choice(
                 store: store, current: rule.isEmpty ? nil : isUsual ? base : "other", none: "Never",
-                options: Event.usualRules + (rule.isEmpty || isUsual ? [] : [("other", "By another rule")])
+                options: Event.usualRules + (rule.isEmpty || isUsual ? [] : [("other", "By another rule")]) + [("choose", "Another rule…")]
             ) { new in
-                if new == "other" { return }
+                if new == "other" || new == "choose" { return isPlanning = true }
                 store.edit { node["repeat"] = new.map { Event.rule($0, end: Event.end(of: rule)) } }
             }
+            .popover(isPresented: $isPlanning, arrowEdge: .leading) {
+                if let start {
+                    RuleEditor(store: store, node: node, start: start, rule: rule) { isPlanning = false }
+                } else { Note("The event needs a start first.", isWarning: true).padding() }
+            }
+            if !rule.isEmpty, !isUsual, let start, let plan = RulePlan(rule, start: start) { Note(plan.words + ".") }
         }
         if !rule.isEmpty {
             if event?.repetition != .unknown {
@@ -393,9 +401,14 @@ private struct Times: View {
                     if !time.changes.isEmpty { Note("different") }
                     Spacer()
                     if store.isEditable {
-                        Button("Change only this time", systemImage: "pencil") {
-                            if let change = store.edit({ try event.change(for: time) }) { store.select(change) }
-                        }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Change only this time")
+                        if event.repetition == .rule, time.of != event.node.time("start", .planned) {
+                            Menu("Change", systemImage: "pencil") {
+                                Button("Change Only This Time") { change(time) }
+                                Button("Change This and All That Follow") { split(at: time) }
+                            }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Change this time, or all from here on")
+                        } else {
+                            Button("Change only this time", systemImage: "pencil") { change(time) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Change only this time")
+                        }
                         RemoveButton("Cancel only this time") { store.edit { try event.change(for: time).set("status", to: "cancelled") } }
                     }
                 }
@@ -413,6 +426,17 @@ private struct Times: View {
                 }
             }
         }
+    }
+}
+
+extension Times {
+    private func change(_ time: Event.Occurrence) { if let change = store.edit({ try event.change(for: time) }) { store.select(change) } }
+
+    /// The new event is the one to change then
+    private func split(at time: Event.Occurrence) {
+        store.finishEditing()
+        guard let event = Event(event.node) else { return }
+        if let new = store.edit({ try Event.Split(event, at: time).apply() }) { store.select(new) }
     }
 }
 

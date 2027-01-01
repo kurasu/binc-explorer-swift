@@ -284,6 +284,55 @@ public struct Event {
         }
     }
 
+    /// This time and all that follow as an event of their own, so that they can be changed. The rule of the first one ends before that.
+    /// Together, both take place when the event did before, and nothing links them.
+    public struct Split {
+        private let node: Node
+        private let start: Time
+        private let rules: (before: String, after: String)
+        private let moving: [Node]
+
+        /// Throws an error that says why it isn't possible
+        public init(_ event: Event, at time: Occurrence) throws(TypingError) {
+            node = event.node
+            start = time.of
+            let rule = node["repeat", default: ""]
+            guard event.repetition == .rule else { throw "This event has no rule that can be read here" }
+            if time.of.onClock == event.start.time.onClock { throw "This is the first time, so change the event itself" }
+            if node.parent == nil { throw "The document itself is this event, so there is no place for another one" }
+            var (count, last) = (0, event.start.time.onClock)
+            let of = time.of.onClock
+            for planned in event.planned(from: .min) {
+                if planned == of { break }
+                if planned > of || count == mostTimes { throw "This time isn't one of the rule" }
+                (count, last) = (count + 1, planned)
+            }
+            guard let lastTime = event.start.time.with(clock: last), let until = until(lastTime) else { throw "Nobody knows the time zone \(start.zone ?? "")" }
+            var end = Rule.end(of: rule)
+            // The first ones don't count any more
+            if let all = end.flatMap({ $0.hasPrefix("COUNT=") ? Int($0.dropFirst(6)) : nil }) { end = "COUNT=\(all - count)" }
+            rules = (Rule.with(end: until, rule), Rule.with(end: end, rule))
+            moving = event.changes.filter { $0.key >= of }.values.joined().map(\.node)
+        }
+
+        /// Returns the new event, right after the old one. It gets a copy of everything that says how the event is, and of those who take part
+        /// and the links. Tasks and whatever else is in the event stay there, because there is only one of each.
+        @discardableResult
+        public func apply() throws -> Node {
+            try node.document.transaction {
+                let new = try node.copy(to: node.parent!, at: node.index + 1) { $0 == Kind.participant || $0 == Kind.bookmark }
+                try new.set("uid", to: UUID().uuidString.lowercased())
+                try new.set("start", to: start)
+                try new.set("repeat", to: rules.after)
+                try node.set("repeat", to: rules.before)
+                // In their order, because the last one wins
+                let moving = Set(moving)
+                for change in node.children where moving.contains(change) { try change.move(to: new) }
+                return new
+            }
+        }
+    }
+
     /// The node that changes a single time, which is made if there is none
     public func change(for occurrence: Occurrence) throws -> Node {
         if let last = occurrence.changes.last { return last }

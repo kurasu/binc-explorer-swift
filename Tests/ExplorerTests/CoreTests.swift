@@ -184,6 +184,83 @@ struct EventTests {
             == ["2027-03-24", "2027-03-25"])
     }
 
+    /// Both parts together take place when the event did before
+    @Test func splitting() throws {
+        func times(_ node: Node) throws -> [String] { try #require(Event(node)).times().prefix(40).map { "\($0.of) \($0.start)" } }
+        for (start, rule) in [
+            ("2027-03-22T10:00[Europe/Berlin]", "FREQ=WEEKLY;COUNT=9"), ("2027-03-22T10:00[Europe/Berlin]", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU;UNTIL=20270605T080000Z"),
+            ("2027-01-31", "FREQ=MONTHLY;COUNT=8"), ("2027-01-30T10:00", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1,1;UNTIL=20271205T100000"),
+            // The start isn't one of the days
+            ("2027-09-02T18:00", "FREQ=WEEKLY;BYDAY=TU;COUNT=8"), ("2024-02-29", "FREQ=YEARLY;COUNT=7"), ("2027-01-29", "FREQ=MONTHLY;INTERVAL=3;BYDAY=-1FR;COUNT=8"),
+        ] {
+            for index in 1..<7 {
+                let node = try event(start, rule)
+                let all = Array(Event(node)!.times())
+                // One before, one after, and the one at which it is split. And one that is no time of the rule.
+                for changed in [0, index, 6] { try Event(node)!.change(for: all[changed])["start"] = Time.day(2030, 1, changed + 1) }
+                let later = all[index].of.onClock + (all[0].of.kind == .day ? millisecondsPerDay : 60_000)
+                let extra = try node.add(Kind.eventChange, attributes: ["of": #require(all[index].of.with(clock: later))])
+                let before = try times(node)
+                let new = try Event.Split(Event(node)!, at: Array(Event(node)!.times())[index]).apply()
+                #expect(try times(node) + times(new) == before, "\(start) \(rule) \(index)")
+                #expect(try times(node).count == index && extra.parent == new && node.document.root.children.map(\.id) == [node.id, new.id])
+                try node.document.undo()
+                #expect(try times(node) == before && !new.exists)
+            }
+        }
+
+        // What goes along
+        let node = try event("2027-03-22T10:00", "FREQ=DAILY")
+        node.name = "Planning"
+        node.tags = ["important"]
+        for (name, value) in [("uid", "a"), ("location", "Room 1"), ("com.example.color", "red")] { node[name] = value }
+        try node.set("com.example.cost", to: 5, unit: "EUR")
+        try node.add(Kind.participant, name: "Tom", attributes: ["reply": "accepted"])
+        try node.add(Kind.task, name: "Print the plan", attributes: ["uid": "b"])
+        let wrong = try node.add(Kind.eventChange, attributes: ["of": Time.day(2027, 3, 29)])
+        let new = try Event.Split(Event(node)!, at: Array(Event(node)!.times().prefix(4))[3]).apply()
+        #expect(node["repeat"] == "FREQ=DAILY;UNTIL=20270324T100000" && new["repeat"] == "FREQ=DAILY" && new["start", default: Time.day(2027, 1, 1)].description == "2027-03-25T10:00:00")
+        #expect(new.name == "Planning" && new.tags == ["important"] && new["location"] == "Room 1" && new["com.example.color"] == "red" && new.unit(of: "com.example.cost") == "EUR")
+        #expect(new["uid", default: ""].count == 36 && node["uid"] == "a")
+        #expect(new.children.map(\.name) == ["Tom"] && new.children[0]["reply"] == "accepted" && node.children.count == 3 && wrong.parent == node)
+
+        #expect(throws: TypingError.self) { try Event.Split(Event(node)!, at: Event(node)!.times().next()!) }
+        let extra = try node.add(Kind.eventChange, attributes: ["of": Time(text: "2027-03-23T11:00")])
+        let time = try #require(Event(node)!.times().first { $0.changes == [extra] })
+        #expect(throws: TypingError("This time isn't one of the rule")) { try Event.Split(Event(node)!, at: time) }
+        let nowhere = try event("2027-03-22T10:00[Example/Nowhere]", "FREQ=DAILY")
+        #expect(throws: TypingError.self) { try Event.Split(Event(nowhere)!, at: Array(Event(nowhere)!.times().prefix(2))[1]) }
+    }
+
+    @Test func plansForRules() throws {
+        let friday = Time.day(2027, 1, 29)
+        for (rule, words) in [
+            ("FREQ=DAILY", "Every day"), ("FREQ=DAILY;INTERVAL=3", "Every 3 days"), ("FREQ=WEEKLY;BYDAY=MO,WE", "Every week, on Monday and Wednesday"),
+            ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU;WKST=SU", "Every 2 weeks, on Monday and Sunday"), ("FREQ=MONTHLY;BYDAY=-1FR", "Every month, on the last Friday"),
+            ("FREQ=MONTHLY;INTERVAL=2;BYDAY=2TU", "Every 2 months, on the second Tuesday"), ("FREQ=MONTHLY;BYMONTHDAY=1,15,-1", "Every month, on day 1 and 15 and the last day"),
+            ("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "Every month, on the last day from Monday to Friday"), ("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "Every year, on the last Sunday in March"),
+            ("FREQ=MONTHLY", "Every month"), ("FREQ=YEARLY", "Every year"), ("FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=24", "Every year, on day 24 in December"),
+        ] {
+            let plan = try #require(RulePlan(rule + ";COUNT=4", start: friday), "\(rule)")
+            #expect(plan.words == words)
+            // The weekday of the start is said as well
+            #expect(plan.text(start: friday) == rule)
+        }
+        #expect(RulePlan("FREQ=WEEKLY", start: friday)?.text(start: friday) == "FREQ=WEEKLY;BYDAY=FR")
+        #expect(RulePlan("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1", start: friday)?.text(start: friday) == "FREQ=MONTHLY;BYDAY=-1FR")
+        for rule in [
+            "FREQ=HOURLY", "every full moon", "FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", "FREQ=MONTHLY;BYDAY=1MO,3MO", "FREQ=WEEKLY;BYMONTH=3;BYDAY=MO", "FREQ=YEARLY;BYDAY=20MO",
+            "FREQ=DAILY;BYDAY=MO", "FREQ=YEARLY;BYMONTH=1,7;BYMONTHDAY=1", "FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1", "FREQ=MONTHLY;BYDAY=FR", "FREQ=YEARLY;BYMONTH=3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,2",
+        ] { #expect(RulePlan(rule, start: friday) == nil, "\(rule)") }
+        var plan = RulePlan()
+        (plan.unit, plan.days) = (.month, .position(-1, .weekday(4)))
+        #expect(plan.times(3, start: friday).times == [friday, .day(2027, 2, 26), .day(2027, 3, 26)] && plan.times(3, start: friday).startsThere)
+        let other = plan.times(2, start: .day(2027, 1, 5))
+        #expect(!other.startsThere && other.times == [.day(2027, 1, 5), friday, .day(2027, 2, 26)])
+        (plan.unit, plan.month, plan.days) = (.year, 2, .numbers([30]))
+        #expect(plan.times(3, start: friday).times == [friday])
+    }
+
     @Test func asText() throws {
         let node = try event("2026-03-28T19:00[Europe/Berlin]", "")
         func shown(_ duration: String, _ zone: String?) throws -> String {

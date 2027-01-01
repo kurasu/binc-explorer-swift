@@ -99,6 +99,17 @@ extension Node {
         return result
     }
 
+    /// Another node with the same type, name, tags and values, and with those nodes in it whose type is wanted
+    func copy(to parent: Node, at index: Int? = nil, with isWanted: (String?) -> Bool) throws -> Node {
+        let new = try parent.add(type, name: name, at: index)
+        for attribute in attributes {
+            if let name = attribute.name { try new.set(name, to: attribute.value, unit: attribute.unit) } else { new[id: attribute.id] = attribute.value }
+        }
+        new.tags = tags
+        for child in children where isWanted(child.type) { _ = try child.copy(to: new) { _ in true } }
+        return new
+    }
+
     public func children(_ type: String) -> [Node] { children.filter { $0.type == type } }
 
     /// A new node with what its type needs. Only what can be exchanged with other programs has an id of its own.

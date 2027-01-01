@@ -3,11 +3,11 @@ import Foundation
 
 /// A rule for repeating, as in iCalendar (RFC 5545, section 3.3.10). This knows the parts that calendars use for days, but not
 /// BYWEEKNO, BYYEARDAY, and those for hours and less. It is the same as in the crate `binc-conventions`.
-struct Rule {
+struct Rule: Equatable {
     enum Frequency { case daily, weekly, monthly, yearly }
 
     /// On the clock, or in UTC with a zone
-    struct Until {
+    struct Until: Equatable {
         let time: Int64
         let zone: TimeZone?
 
@@ -263,6 +263,12 @@ struct Rule {
             isDone = true
             return nil
         }
+    }
+
+    /// Whether the start is one of the days that the rule means. It takes place anyway.
+    func isMeant(_ start: Int64) -> Bool {
+        let day = floorDivide(start, millisecondsPerDay)
+        return period(0, from: day)?.days.contains(day) ?? false
     }
 
     // MARK: Changing one
