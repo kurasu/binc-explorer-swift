@@ -256,6 +256,58 @@ struct EditTests {
         #expect(node.text("text").string == "")
     }
 
+    @Test func merging() throws {
+        for (base, mine, theirs, both) in [
+            ("one two", "one three two", "one two four", "one three two four"), ("one two", "two", "one two!", "two!"), ("", "a", "b", "ab"),
+            ("one two", "one two", "x", "x"), ("one two", "one 2", "one two", "one 2"), ("abc", "", "abXc", "X"), ("old", "old one", "new", "new one"),
+            ("a\nb\nc\n", "a\nb1\nc\n", "A\nb\nc\nd", "A\nb1\nc\nd"), ("é👩‍👩‍👧", "é👩‍👩‍👧!", "è👩‍👩‍👧", "è👩‍👩‍👧!"), ("a b c", "a c", "a b c d", "a c d"),
+        ] {
+            let merge = TextMerge(base: base, mine: mine, theirs: theirs)
+            #expect(merge.text == both)
+            let node = try d.root.add(name: theirs, attributes: ["text": theirs])
+            try node.nameText.take(mine, from: base)
+            try node.setCharacters(of: "text", to: mine, from: base)
+            #expect(node.name == both && node["text"] == both)
+        }
+        // The cursor stays where it was between the letters
+        let merge = TextMerge(base: "one two", mine: "one thr two", theirs: "👍 one two")
+        #expect(merge.text == "👍 one thr two" && merge.cursor(7) == 10 && merge.cursor(0) == 0 && merge.selection(NSRange(location: 4, length: 3)) == NSRange(location: 7, length: 3))
+        #expect(TextMerge(base: "one two", mine: "one two", theirs: "two").cursor(3) == 0)
+        // An empty text is none, but not if others have just written something
+        let node = try d.root.add(name: "A", attributes: ["text": "abc"])
+        try node.setCharacters(of: "text", to: "", from: "ab", keepsEmpty: false)
+        #expect(node["text"] == "c")
+        try node.setCharacters(of: "text", to: "", keepsEmpty: false)
+        #expect(node["text"] == nil)
+    }
+
+    /// Whatever two people do, what both have typed is there, and the edits lead to the same text
+    @Test func mergingAnything() throws {
+        var random = SystemRandomNumberGenerator()
+        func edited(_ text: [Character], _ new: String) -> [Character] {
+            var text = text
+            for character in new {
+                let place = Int.random(in: 0...text.count, using: &random)
+                if Bool.random(using: &random) { text.removeSubrange(place..<min(text.count, place + Int.random(in: 0...3, using: &random))) }
+                text.insert(character, at: min(place, text.count))
+            }
+            return text
+        }
+        let node = try d.root.add(name: "A")
+        for _ in 0..<2000 {
+            let base = (0..<Int.random(in: 0...12, using: &random)).map { _ in "ab é\n".randomElement(using: &random)! }
+            let (mine, theirs) = (String(edited(base, "XYZ")), String(edited(base, "123")))
+            let merge = TextMerge(base: String(base), mine: mine, theirs: theirs)
+            #expect((mine + theirs).filter { "XYZ123".contains($0) && !merge.text.contains($0) } == "", "\(base), \(mine), \(theirs)")
+            node.name = theirs
+            try node.nameText.take(mine, from: String(base))
+            #expect(node.name == merge.text, "\(base), \(mine), \(theirs)")
+            for offset in 0...mine.utf16.count { #expect(0...merge.text.utf16.count ~= merge.cursor(offset)) }
+            #expect(TextMerge(base: String(base), mine: mine, theirs: String(base)).text == mine)
+            #expect(TextMerge(base: String(base), mine: String(base), theirs: theirs).edits.isEmpty)
+        }
+    }
+
     @Test func moving() throws {
         let nodes = try ["A", "B", "C", "D"].map { try d.root.add(name: $0) }
         func names() -> String { d.root.subtree.dropFirst().map(\.name).joined() }

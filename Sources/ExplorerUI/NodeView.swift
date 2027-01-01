@@ -48,11 +48,11 @@ private struct Head: View {
             }
         }
         Row("Name") {
-            CommitField(store: store, text: node.name, prompt: "No name") { name in try store.tryEdit { node.name = name } }.id(store.viewID(node))
+            CommitField(store: store, text: node.name, prompt: "No name", isText: true) { name, base in try store.setName(of: node, to: name, from: base) }.id(store.viewID(node))
         }
         Row("Type") {
             HStack(spacing: 4) {
-                CommitField(store: store, text: node.type ?? "", prompt: node.typeID == 0 ? "No type" : node.typeName) { type in set(type: type) }.id(store.viewID(node))
+                CommitField(store: store, text: node.type ?? "", prompt: node.typeID == 0 ? "No type" : node.typeName) { type, _ in set(type: type) }.id(store.viewID(node))
                 Menu {
                     ForEach(Kind.common, id: \.0) { type, title in Button(title) { set(type: type) } }
                     Divider()
@@ -161,11 +161,14 @@ private struct AttributeRow: View {
         default:
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 let type = ValueType(value)!
-                CommitField(store: store, text: value.description, isLong: type == .string && (value.description.count > 60 || value.description.contains("\n"))) { text in
-                    try trySet(type.read(text))
-                }.help(type.title)
+                let isLong = type == .string && (value.description.count > 60 || value.description.contains("\n"))
+                if type == .string, let name = attribute.name {
+                    TextValueField(store: store, node: node, name: name, isLong: isLong, keepsEmpty: true)
+                } else {
+                    CommitField(store: store, text: value.description, isLong: isLong) { text, _ in try trySet(type.read(text)) }.help(type.title)
+                }
                 if type.isNumber, let name = attribute.name {
-                    CommitField(store: store, text: attribute.unit ?? "", prompt: "Unit") { unit in
+                    CommitField(store: store, text: attribute.unit ?? "", prompt: "Unit") { unit, _ in
                         let unit = unit.trimmingCharacters(in: .whitespaces)
                         try store.tryEdit { try node.set(name, to: value, unit: unit.isEmpty ? nil : unit) }
                     }.frame(width: 64).help("What it is measured in, such as kg, Cel or EUR")

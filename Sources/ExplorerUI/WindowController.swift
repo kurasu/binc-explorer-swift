@@ -104,6 +104,8 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
             if isInColumns { columns.showSelection() } else { tree.showSelection() }
         case .people: if !isInColumns { tree.refresh() }
         case .status, .moved: break
+        // Undo in the field would take back what others did. That of the document takes back what was typed.
+        case .merged: DispatchQueue.main.async { [weak self] in self?.typing?.removeAllActions() }
         }
         window?.toolbar?.validateVisibleItems()
     }

@@ -48,7 +48,7 @@ public final class Store {
     /// Shows a node of another document
     @ObservationIgnored public var openDocument: (URL, Int) -> Void = { _, _ in }
     /// What isn't made with SwiftUI has to be told
-    enum Event { case document, selection, found, people, status, moved }
+    enum Event { case document, selection, found, people, status, moved, merged }
     @ObservationIgnored var listeners: [(Event) -> Void] = []
     private func tell(_ event: Event) { for listener in listeners { listener(event) } }
 
@@ -150,6 +150,12 @@ public final class Store {
         return try document.transaction { try body() }
     }
 
+    /// Give a node the name that somebody has made from `base`, which others may have changed since then
+    func setName(of node: Node, to name: String, from base: String) throws {
+        // A whole name says more in the history, and nobody else changes a file
+        try tryEdit { if server == nil { node.name = name } else { try node.nameText.take(name, from: base) } }
+    }
+
     public func undo() {
         finishEditing()
         attempt { try document.undo() }
@@ -171,6 +177,9 @@ public final class Store {
     func isEditing(_ id: UUID, finish: @escaping () -> Void) { unfinished = (id, finish) }
 
     func hasFinished(_ id: UUID) { if unfinished?.id == id { unfinished = nil } }
+
+    /// The field with the cursor has taken over what others did
+    func hasMerged() { tell(.merged) }
 
     /// Take over what is in the text field with the cursor. Everything that needs the document as people see it does this first.
     public func finishEditing() {

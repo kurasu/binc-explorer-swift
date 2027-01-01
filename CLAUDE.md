@@ -9,7 +9,7 @@ and the shared types (`binc.*`) in `../binc-rs/docs/conventions`.
 
 - `Event.swift`, `Rule.swift` — when events take place, as in `binc-conventions` in Rust. **Set a start only with `Event.Move`,** which moves the changes, the weekdays and the end of the rule along.
 - `Conventions.swift` — tasks, people and names of nodes. `Address.swift`: **ask it before anything opens an address from a document.**
-- `ValueType.swift`, `TimeText.swift` — typed text to values. `Words.swift` — values and changes in words. `Comparison.swift`, `Search.swift`, `Arrays.swift`, `Tree.swift` (moving, XML).
+- `ValueType.swift`, `TimeText.swift` — typed text to values. `Words.swift` — values and changes in words. `Merge.swift` — what somebody types, with what others do to the same text. `Comparison.swift`, `Search.swift`, `Arrays.swift`, `Tree.swift` (moving, XML).
 
 `ExplorerUI`:
 
@@ -18,7 +18,7 @@ and the shared types (`binc.*`) in `../binc-rs/docs/conventions`.
 - `ExplorerDocument.swift` — `NSDocument`, the list of documents and the start. AppKit opens files on other threads: **what it calls for that has to be `nonisolated`,** or Swift stops the program. The test `program` finds this.
 - `WindowController.swift` — the window with all commands, `Menus.swift` the menus. A key that means something in a text field, such as ⌘⌫, must not be in a menu; `Store.handle` has those.
 - `TreeController.swift`, `ColumnsController.swift` — with AppKit, because SwiftUI is too slow for large trees. They are told about changes through `listeners`.
-- `NodeView.swift` (all values), `Forms.swift`, `CommentsView.swift`, `HistoryView.swift`, `Panels.swift` (notices, files) — with SwiftUI. `Fields.swift` has the fields: give a `CommitField` an `id` of node and attribute.
+- `NodeView.swift` (all values), `Forms.swift`, `CommentsView.swift`, `HistoryView.swift`, `Panels.swift` (notices, files) — with SwiftUI. `Fields.swift` has the fields: give a `CommitField` an `id` of node and attribute, and read `store.revision` in a view that only gets a node, or it isn't drawn again.
   **For a form for another type,** add a case to `FormType`.
 
 `BincExplorer` only starts it, and `make-app.sh` makes the bundle.

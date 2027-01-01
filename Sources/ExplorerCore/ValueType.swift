@@ -128,21 +128,6 @@ extension Node {
             try set(name, to: value)
         }
     }
-
-    /// Change the characters of a text, and keep the formats of all that stay
-    public func setCharacters(of name: String, to new: String) throws {
-        let text = self.text(name)
-        let old = text.string
-        // Whole characters of Unicode, so that no position is inside of one
-        let (a, b) = (Array(old.unicodeScalars), Array(new.unicodeScalars))
-        let start = zip(a, b).prefix { $0 == $1 }.count
-        let end = zip(a[start...].reversed(), b[start...].reversed()).prefix { $0 == $1 }.count
-        func length(_ scalars: ArraySlice<Unicode.Scalar>) -> Int { scalars.reduce(0) { $0 + String($1).utf8.count } }
-        let from = length(a[..<start])
-        let to = from + length(a[start..<a.count - end])
-        let inserted = String(String.UnicodeScalarView(b[start..<b.count - end]))
-        if from < to || !inserted.isEmpty { try text.replace(from..<to, with: inserted) }
-    }
 }
 
 /// What numbers are measured in, as people write it

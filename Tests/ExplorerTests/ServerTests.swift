@@ -120,6 +120,105 @@ extension WindowTests {
             await close(shown)
         }
 
+        /// Two people write in the same text, and nothing gets lost
+        @Test func typingTogether() async throws {
+            let document = try WindowTests.small()
+            let long = try #require(document.nodes(name: "Birch").first)
+            long["text"] = FormattedText("White", ["strong": true]) + " bark\nYellow leaves"
+            try await services.servers.create(document, at: server.address("garden.binc"))
+            let shown = try await show("garden.binc")
+            let store = shown.store
+            try await wait("received") { store.server?.isReceived == true }
+            let other = await Servers().open(server.address("garden.binc"))
+            try await other.settle()
+            let apple = try #require(store.document.nodes(name: "Apple").first), theirs = try #require(other.document.nodes(name: "Apple").first)
+            store.select(apple)
+            await shown.settle()
+
+            func start(_ old: String, at place: Int) async throws -> NSTextView {
+                let field = try #require(shown.views(NSTextField.self).first { $0.isEditable && $0.stringValue == old }, "There is no field with “\(old)”")
+                shown.window.makeFirstResponder(field)
+                await shown.settle()
+                let editor = try #require(field.currentEditor() as? NSTextView)
+                editor.setSelectedRange(NSRange(location: place, length: 0))
+                await shown.settle(50)
+                return editor
+            }
+            func type(_ text: String, _ editor: NSTextView) { for letter in text { editor.insertText(String(letter), replacementRange: editor.selectedRange()) } }
+            func change(_ what: String, _ change: () throws -> Void, _ isHere: @escaping () -> Bool) async throws {
+                try change()
+                try await wait(what, isHere)
+                await shown.settle()
+            }
+
+            // A string
+            var editor = try await start("Red ones", at: 3)
+            type(" and green", editor)
+            try await change("the end", { try theirs.text("text").append(" from the garden") }) { apple["text"] == "Red ones from the garden" }
+            #expect(editor.string == "Red and green ones from the garden" && editor.selectedRange() == NSRange(location: 13, length: 0))
+            #expect(shown.window.firstResponder === editor)
+            try await change("the start", { try theirs.text("text").insert("🍎 ", at: 0) }) { apple["text", default: ""].hasPrefix("🍎") }
+            #expect(editor.selectedRange() == NSRange(location: 16, length: 0))
+            #expect(editor.undoManager?.canUndo == false)
+            await shown.picture("server-typing")
+            type("ish", editor)
+            // This one meets what is being sent
+            try theirs.text("text").append("!")
+            editor.insertNewline(nil)
+            let both = "🍎 Red and greenish ones from the garden!"
+            try await wait("both have both") { apple["text"] == both && theirs["text"] == both }
+            await shown.settle()
+
+            // The name, in the inspector and in the tree
+            editor = try await start("Apple", at: 5)
+            type(" tree", editor)
+            try await change("the name", { try theirs.nameText.insert("Old ", at: 0) }) { apple.name == "Old Apple" }
+            #expect(editor.string == "Old Apple tree")
+            store.finishEditing()
+            try await wait("both names") { theirs.name == "Old Apple tree" }
+            await shown.settle()
+            shown.tree.rename()
+            await shown.settle()
+            editor = try #require(shown.window.firstResponder as? NSTextView)
+            editor.setSelectedRange(NSRange(location: 14, length: 0))
+            type("s", editor)
+            try await change("the name", { try theirs.nameText.remove(0..<4) }) { apple.name == "Apple tree" }
+            #expect(editor.string == "Apple trees" && editor.selectedRange() == NSRange(location: 11, length: 0))
+            editor.insertNewline(nil)
+            try await wait("both names") { theirs.name == "Apple trees" }
+
+            // Only one number can win, and the field says that there is another one
+            await shown.settle()
+            editor = try await start("4.5", at: 3)
+            type("5", editor)
+            try await change("the number", { try theirs.set("height", to: 6.0, unit: "m") }) { apple["height"] == 6.0 }
+            await shown.picture("server-number")
+            #expect(editor.string == "4.55")
+            editor.doCommand(by: #selector(NSResponder.cancelOperation))
+            await shown.settle()
+            #expect(apple["height"] == 6.0 && store.unsent == 0)
+
+            // A long text with formats
+            let birch = try #require(store.document.nodes(name: "Birch").first), theirBirch = try #require(other.document.nodes(name: "Birch").first)
+            store.select(birch)
+            await shown.settle()
+            editor = try #require(shown.views(NSTextView.self).first { $0.isEditable && $0.string.hasPrefix("White") })
+            shown.window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: 10, length: 0))
+            await shown.settle(50)
+            type("\nBrown", editor)
+            try await change("the text", { try theirBirch.text("text").insert("Snow", at: 0, formats: .following) }) { birch.text("text").string.hasPrefix("Snow") }
+            #expect(editor.string == "SnowWhite bark\nBrown\nYellow leaves" && editor.selectedRange() == NSRange(location: 20, length: 0))
+            type(" twigs", editor)
+            store.finishEditing()
+            try await wait("both texts") { theirBirch.text("text").string == "SnowWhite bark\nBrown twigs\nYellow leaves" }
+            #expect(theirBirch.text("text").runs.first?.text == "SnowWhite" && birch["text"] == theirBirch["text"])
+            store.undo()
+            try await wait("only what was typed is undone") { theirBirch.text("text").string == "SnowWhite bark\nYellow leaves" }
+            await other.close()
+            await close(shown)
+        }
+
         @Test func people() async throws {
             try await services.servers.create(try WindowTests.small(), at: server.address("team/garden.binc"))
             try await services.servers.create(BincDocument(), at: server.address("team/plans/summer.binc"))

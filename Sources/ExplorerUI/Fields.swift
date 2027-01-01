@@ -53,14 +53,22 @@ struct Note: View {
 
 /// A field for text. What was typed gets into the document at the end, when Return is pressed or the cursor leaves it. What isn't possible
 /// stays in the field, with the reason below it. **Give it an `id` of the node and the attribute,** or it would keep what was typed.
+///
+/// If somebody else changes a text in the meantime, the field shows both, and `commit` gets the text with which it has started as well.
+/// Anything else, such as a number, has only one of the values in the end, so the field says that there is another one.
 struct CommitField: View {
     let store: Store
     let text: String
     var prompt = ""
     var isLong = false
-    let commit: (String) throws -> Void
+    /// Whether the changes of two people can both be in it
+    var isText = false
+    let commit: (_ new: String, _ base: String) throws -> Void
 
     @State private var draft: String?
+    /// What was in the document when somebody started to type, with everything from others that is in `draft` already
+    @State private var base = ""
+    @State private var selection: TextSelection?
     @State private var error: String?
     @State private var id = UUID()
     @FocusState private var isFocused: Bool
@@ -68,6 +76,7 @@ struct CommitField: View {
     private var typed: Binding<String> {
         Binding(get: { draft ?? text }, set: { new in
             if new == draft ?? text { return }
+            if draft == nil { base = text }
             draft = new
             store.isEditing(id) { finish() }
         })
@@ -76,27 +85,43 @@ struct CommitField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             if isLong {
-                TextEditor(text: typed).font(.body).scrollContentBackground(.hidden).padding(.horizontal, 1).padding(.vertical, 4)
+                TextEditor(text: typed, selection: $selection).font(.body).scrollContentBackground(.hidden).padding(.horizontal, 1).padding(.vertical, 4)
                     .frame(minHeight: 58, maxHeight: 220).fixedSize(horizontal: false, vertical: true)
                     .background(.background, in: .rect(cornerRadius: 5)).overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.quaternary) }
                     .focused($isFocused)
                     // The label is next to the first line
                     .alignmentGuide(.firstTextBaseline) { _ in 17 }
             } else {
-                TextField(prompt, text: typed).textFieldStyle(.roundedBorder).focused($isFocused).onSubmit(finish)
+                TextField(prompt, text: typed, selection: $selection).textFieldStyle(.roundedBorder).focused($isFocused).onSubmit(finish)
             }
             if let error { Note(error, isWarning: true) }
+            if draft != nil, !isText, text != base { Note("Somebody else has changed this to “\(text)”. Return replaces it, and Escape keeps it.", isWarning: true) }
         }
         .onExitCommand { (draft, error) = (nil, nil) }
         .onChange(of: isFocused) { if !isFocused { finish() } }
+        .onChange(of: text) { merge() }
+        .onChange(of: draft) { merge() }
         .disabled(!store.isEditable)
+    }
+
+    /// Show what others have changed while somebody types
+    private func merge() {
+        guard isText, let draft, text != base else { return }
+        // Whoever is in the middle of a letter, such as in Japanese, finishes that first
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() { return }
+        let merge = TextMerge(base: base, mine: draft, theirs: text)
+        (self.draft, base) = (merge.text, text)
+        if case .selection(let range)? = selection?.indices, range.upperBound <= draft.endIndex, let new = Range(merge.selection(NSRange(range, in: draft)), in: merge.text) {
+            selection = new.isEmpty ? TextSelection(insertionPoint: new.lowerBound) : TextSelection(range: new)
+        }
+        store.hasMerged()
     }
 
     private func finish() {
         store.hasFinished(id)
         guard let draft else { return }
         do {
-            if draft != text { try commit(draft) }
+            if draft != base { try commit(draft, base) }
             (self.draft, error) = (nil, nil)
         } catch { self.error = store.text(of: error) }
     }
@@ -113,12 +138,14 @@ struct TextValueField: View {
     var keepsEmpty = false
 
     var body: some View {
+        // The node is the same after an edit, so this is what draws it again
+        let _ = store.revision
         let value = node[name]
-        CommitField(store: store, text: node[name, default: ""], prompt: prompt, isLong: isLong) { new in
+        CommitField(store: store, text: node[name, default: ""], prompt: prompt, isLong: isLong, isText: true) { new, base in
             try store.tryEdit {
-                if new.isEmpty, !keepsEmpty { node[name] = nil as Value? } else if case .text? = value { try node.setCharacters(of: name, to: new) } else {
-                    try node.set(name, to: new)
-                }
+                // A whole string says more in the history, and nobody else changes a file
+                if store.server == nil, case .string? = node[name], keepsEmpty || !new.isEmpty { return try node.set(name, to: new) }
+                try node.setCharacters(of: name, to: new, from: base, keepsEmpty: keepsEmpty)
             }
         }
         .id("\(store.viewID(node)) \(name)")
@@ -145,10 +172,11 @@ struct TimeField: View {
     @State private var isChoosing = false
 
     var body: some View {
+        let _ = store.revision
         let value = node[name]
         let time = node.time(name, use)
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            CommitField(store: store, text: time.map(Self.typed) ?? "", prompt: use.examples) { text in
+            CommitField(store: store, text: time.map(Self.typed) ?? "", prompt: use.examples) { text, _ in
                 let text = text.trimmingCharacters(in: .whitespaces)
                 try store(text.isEmpty ? nil : use.read(text))
             }

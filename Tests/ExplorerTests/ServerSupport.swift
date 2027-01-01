@@ -2,9 +2,9 @@ import BincSync
 import Foundation
 import Testing
 
-private let programs = repositories.appending(path: "binc-rs/target/debug")
+private let programs = ProcessInfo.processInfo.environment["BINC_PROGRAMS"].map { URL(filePath: $0) } ?? repositories.appending(path: "binc-rs/target/debug")
 
-/// These tests need the server of binc-rs: `cargo build -p binc-server -p fake-provider`
+/// These tests need the server of binc-rs: `cargo build -p binc-server -p fake-provider`. `BINC_PROGRAMS` is the folder, if it is another one.
 let hasServer = FileManager.default.isExecutableFile(atPath: programs.appending(path: "binc-server").path)
 
 /// A folder that is removed afterwards

@@ -36,6 +36,8 @@ File > Open Address… (⇧⌘O) takes the address of a server, such as `bincs:/
 with their folders, documents and trash. The app also opens `binc://`, `bincs://` and `binc+tcp://` addresses from other programs.
 
 - Edits are sent at once, so there is nothing to save. What others do is visible at once, also who is there and what they have selected.
+- If somebody else changes a text while it is being typed in a field, both changes stay, and the field shows them at once. Of a number or a
+  time, only one can stay, so the field says what the other one is.
 - Without a connection, everything goes on, and is sent later, also after the app was closed. The window says how much isn't sent yet.
 - Logging in with the browser. The app names the server and the provider first. Logins are in the keychain, separate from those of `binc login`.
 - New documents, and copies of files on a server. Rename, move, put into the trash, put back, remove for good, empty the trash, in File > Server
@@ -57,7 +59,7 @@ The menus show most of them. These work while the nodes have the cursor:
 
 ## What is missing
 
-- If somebody else changes a text while it is being typed in a field, the field wins when the cursor leaves it.
+- If two people edit the same comment at once, the later one wins.
 - Windows with documents on servers don't come back when the app starts again. They are in the sidebar.
 - Logging in with a code on another device
 - The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
@@ -94,7 +96,7 @@ EXPLORER_SPEED=1 swift test -c release -Xswiftc -enable-testing --scratch-path .
 swift test
 ```
 
-They need `../binc-rs` for its example files, and for its server: `cargo build -p binc-server -p fake-provider`. Without that, `ServerTests` are skipped. `WindowTests` uses real windows behind the desktop, where nobody sees them. After a change to the layout, look
+They need `../binc-rs` for its example files, and for its server: `cargo build -p binc-server -p fake-provider`. If they are in another folder, set `BINC_PROGRAMS` to it. Without them, `ServerTests` are skipped. `WindowTests` uses real windows behind the desktop, where nobody sees them. After a change to the layout, look
 at the pictures:
 
 ```bash

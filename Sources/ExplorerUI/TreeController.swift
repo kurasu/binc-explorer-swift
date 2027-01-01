@@ -76,7 +76,7 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
         guard isViewLoaded else { return }
         if store.server != nil { items.follow(store.document) }
         // This is done when the name is typed, or somebody else could take the field away at any time
-        if renaming != nil { return }
+        if renaming != nil { return takeName() }
         isUpdating = true
         // It was empty, or a server has just sent it
         let isNew = items.childIDs[0]?.isEmpty ?? true
@@ -184,10 +184,12 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
         outline.scrollRowToVisible(row)
         guard let field = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? TreeCell)?.textField else { return }
         // The title can be something else than the name
-        field.stringValue = store.node(id)?.name ?? ""
+        nameBefore = store.node(id)?.name ?? ""
+        field.stringValue = nameBefore
         field.textColor = .labelColor
         field.isEditable = true
         field.tag = id
+        nameField = field
         view.window?.makeFirstResponder(field)
         let editor = UUID()
         store.isEditing(editor) { [weak self] in self?.view.window?.makeFirstResponder(self?.outline) }
@@ -196,6 +198,22 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
 
     private var renaming: UUID?
     private var isCancelled = false
+    private weak var nameField: NSTextField?
+    /// The name from which somebody has started, with what others have changed in it since then
+    private var nameBefore = ""
+
+    /// Show what others do to the name that is being typed
+    private func takeName() {
+        guard let field = nameField, let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(), let name = store.node(field.tag)?.name, name != nameBefore
+        else { return }
+        let merge = TextMerge(base: nameBefore, mine: editor.string, theirs: name)
+        let selection = merge.selection(editor.selectedRange())
+        editor.string = merge.text
+        editor.setSelectedRange(selection)
+        // What it knows is about other places
+        editor.undoManager?.removeAllActions()
+        nameBefore = name
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(cancelOperation) else { return false }
@@ -210,7 +228,7 @@ final class TreeController: NSViewController, NSOutlineViewDataSource, NSOutline
         store.hasFinished(renaming)
         field.isEditable = false
         let name = field.stringValue
-        if !isCancelled, let node = store.node(field.tag), node.name != name { store.edit { node.name = name } }
+        if !isCancelled, let node = store.node(field.tag), nameBefore != name { store.edit { try store.setName(of: node, to: name, from: nameBefore) } }
         isCancelled = false
         refresh()
         // Return ends the editing, and the keys belong to the tree again
