@@ -322,6 +322,41 @@ extension WindowTests {
             again.close()
         }
 
+        /// What AppKit does when the program ends, and when it starts again
+        @Test func windowsComeBack() async throws {
+            let documents = WindowTests.documents
+            let before = documents.services
+            documents.services = services
+            defer { documents.services = before }
+            try await services.servers.create(try WindowTests.small(), at: server.address("a b/garden.binc"))
+            let document = await documents.open(server.address("a b/garden.binc"), display: false)
+            try await document.server?.settle()
+            let controller = try #require(document.windowControllers.first as? WindowController), window = try #require(controller.window)
+            #expect(window.isRestorable && window.restorationClass == ServerWindows.self)
+            func saved() throws -> NSKeyedUnarchiver {
+                let coder = NSKeyedArchiver(requiringSecureCoding: true)
+                controller.window(window, willEncodeRestorableState: coder)
+                coder.finishEncoding()
+                return try NSKeyedUnarchiver(forReadingFrom: coder.encodedData)
+            }
+            func restore(_ state: NSCoder) async -> NSWindow? {
+                await withCheckedContinuation { done in
+                    ServerWindows.restoreWindow(withIdentifier: .init("window"), state: state) { window, _ in done.resume(returning: window) }
+                }
+            }
+            let state = try saved()
+            document.store.edit { document.store.document.root.name = "Park" }
+            document.close()
+            // Also without the server
+            server.stop()
+            let window2 = try #require(await restore(state))
+            let again = try #require(window2.windowController?.document as? ExplorerDocument)
+            #expect(again !== document && again.server?.address == server.address("a b/garden.binc") && again.store.document.root.name == "Park" && window2.title == "garden")
+            again.close()
+            #expect(await restore(try NSKeyedUnarchiver(forReadingFrom: NSKeyedArchiver(requiringSecureCoding: true).encodedData)) == nil)
+            #expect(documents.documents.isEmpty)
+        }
+
         @Test func loggingIn() async throws {
             let (folder, services) = (try Folder(), try Self.services())
             let config = folder.url.appending(path: "config.toml")

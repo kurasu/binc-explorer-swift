@@ -121,6 +121,10 @@ public final class WindowController: NSWindowController, NSWindowDelegate, NSToo
 
     func showSidebar() { split.splitViewItems[0].animator().isCollapsed = false }
 
+    public func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
+        if let server = store.server { state.encode(server.address.description as NSString, forKey: ServerWindows.key) }
+    }
+
     public func windowDidBecomeKey(_ notification: Notification) {
         store.reloadSources()
         if !split.splitViewItems[0].isCollapsed { store.services.lookAgain() }

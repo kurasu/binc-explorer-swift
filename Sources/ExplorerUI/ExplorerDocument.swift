@@ -89,7 +89,10 @@ public final class ExplorerDocument: NSDocument {
         guard let new = server?.address, let old = address else { return }
         address = new
         services.wasMoved(old, to: new)
-        for controller in windowControllers { controller.synchronizeWindowTitleWithDocumentName() }
+        for controller in windowControllers {
+            controller.synchronizeWindowTitleWithDocumentName()
+            controller.window?.invalidateRestorableState()
+        }
         showStatus()
         showFiles()
     }
@@ -225,8 +228,8 @@ public final class ExplorerDocument: NSDocument {
     public override func makeWindowControllers() {
         let controller = WindowController(store)
         addWindowController(controller)
-        // There is no file from which it could be opened again
-        if server != nil { controller.window?.isRestorable = false }
+        // There is no file from which it could be opened again, so the window remembers the address
+        if server != nil { controller.window?.restorationClass = ServerWindows.self }
         showStatus()
         showFiles()
     }
@@ -257,6 +260,9 @@ final class DocumentController: NSDocumentController {
         super.beginOpenPanel(panel, forTypes: nil, completionHandler: completionHandler)
     }
 
+    /// Tests replace them
+    lazy var services = Services.shared
+
     /// Documents on servers whose last changes are being sent
     private var closing: [ServerAddress: Task<Void, Never>] = [:]
 
@@ -270,7 +276,8 @@ final class DocumentController: NSDocumentController {
 
     /// Open a document on a server, or show the window that has it. If it doesn't exist, the window says so.
     @discardableResult
-    func open(_ address: ServerAddress, _ services: Services = .shared, display: Bool = true) async -> ExplorerDocument {
+    func open(_ address: ServerAddress, _ services: Services? = nil, display: Bool = true) async -> ExplorerDocument {
+        let services = services ?? self.services
         func shown() -> ExplorerDocument? {
             let document = documents.lazy.compactMap { $0 as? ExplorerDocument }.first { $0.server?.address == address }
             if display { document?.showWindows() }
@@ -301,7 +308,7 @@ final class DocumentController: NSDocumentController {
             Task {
                 if address.isDocument { return completionHandler(await open(address, display: display), false, nil) }
                 // A folder is something to look at in the sidebar
-                Services.shared.add(place: address)
+                services.add(place: address)
                 if documents.isEmpty { newDocument(nil) }
                 (documents.first { $0 === currentDocument } ?? documents.first)?.windowControllers.forEach { ($0 as? WindowController)?.showSidebar() }
                 completionHandler(nil, false, nil)
@@ -314,6 +321,20 @@ final class DocumentController: NSDocumentController {
             if document != nil { for other in unused where other !== document { other.close() } }
             completionHandler(document, wasOpen, error)
         }
+    }
+}
+
+/// Opens the documents on servers again that had a window when the program ended. AppKit does this for files, and brings the windows back to
+/// their places.
+final class ServerWindows: NSObject, NSWindowRestoration {
+    static let key = "address"
+
+    static func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder, completionHandler: @escaping (NSWindow?, (any Error)?) -> Void) {
+        let text = state.decodeObject(of: NSString.self, forKey: key) as String?
+        guard let address = text.flatMap({ ServerAddress($0) }), address.isDocument, let documents = NSDocumentController.shared as? DocumentController else {
+            return completionHandler(nil, nil)
+        }
+        Task { completionHandler(await documents.open(address, display: false).windowControllers.first?.window, nil) }
     }
 }
 

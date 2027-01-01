@@ -40,6 +40,8 @@ with their folders, documents and trash. The app also opens `binc://`, `bincs://
 - Edits are sent at once, so there is nothing to save. What others do is visible at once, also who is there and what they have selected.
 - If somebody else changes a text while it is being typed in a field, both changes stay, and the field shows them at once. Of a number or a
   time, only one can stay, so the field says what the other one is.
+- Windows come back when the app starts again, as those with files do. That is off in macOS at first: System Settings > Desktop & Dock >
+  Close windows when quitting an application.
 - Without a connection, everything goes on, and is sent later, also after the app was closed. The window says how much isn't sent yet.
 - Logging in with the browser. The app names the server and the provider first. Logins are in the keychain, separate from those of `binc login`.
 - New documents, and copies of files on a server. Rename, move, put into the trash, put back, remove for good, empty the trash, in File > Server
@@ -62,7 +64,6 @@ The menus show most of them. These work while the nodes have the cursor:
 ## What is missing
 
 - If two people edit the same comment at once, the later one wins.
-- Windows with documents on servers don't come back when the app starts again. They are in the sidebar.
 - Logging in with a code on another device
 - The stored copies of documents on servers are never removed, also not after the document was removed for good. They are in
   `~/Library/Application Support/io.github.kurasu.binc-explorer/servers`.
